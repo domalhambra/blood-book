@@ -22,7 +22,7 @@ extern service Mac {
 /// What the box at the top is doing.
 @derive(Copy, Eq) pub enum Mode { Find, Rename, Trash }
 
-pub enum Msg { Wake, Tick, Save, Query(str), Enter, Escape, Up, Down, Pick(u64), Open(u64), Wheel(f32) }
+pub enum Msg { Wake, Tick, Save, Query(str), Enter, Escape, Up, Down, Pick(u64), Open(u64), Wheel(f32), Rename, Trash }
 
 const ROW: f32 = 27.0
 const ROWS: u64 = 8
@@ -119,6 +119,7 @@ priv fn keep(mut s: State) needs { Mac, std.sys.Fs } {
     s.note = ""
     s.notes[n].text = text.clone()
     s.notes[n].modified = s.now
+    s.notes.sort_by(|a: Note, b: Note| -> std.Ordering { b.modified.cmp(a.modified) })
     s.hits = find(s.notes, s.query)
 }
 
@@ -232,6 +233,8 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
             s.mode = .Find
             s.to_box = true
         }
+        .Rename => mac_event(mut s, "rename")
+        .Trash => mac_event(mut s, "trash")
         .Up => step(mut s, false)
         .Down => step(mut s, true)
         .Pick(n) => { keep(mut s); s.mode = .Find; if n < s.notes.len() { turn_to(mut s, .Some(n)) } }
@@ -307,6 +310,14 @@ priv fn draw(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) {
         v.key(.Escape, ui.Mods {}, .Escape)
         v.key(.Up, ui.Mods {}, .Up)
         v.key(.Down, ui.Mods {}, .Down)
+        // The same shortcuts the page has, for when the box has the keyboard.
+        let cmd = ui.Mods { cmd: true }
+        v.key(.Char { ch: 'j' }, cmd, .Down)
+        v.key(.Char { ch: 'k' }, cmd, .Up)
+        if s.open.len() > 0 {
+            v.key(.Char { ch: 'r' }, cmd, .Rename)
+            v.key(.Backspace, cmd, .Trash)
+        }
     }
 }
 
@@ -344,7 +355,20 @@ priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
         74 => say(s, "asked to trash")
         75 => { let _ = Mac.probe(1, "escape") }
         79 => say(s, "kept it")
-        84 => cmds.quit()
+        80 => { let _ = Mac.probe(2, "\x7f") }
+        83 => { let _ = Mac.probe(1, "escape") }
+        87 => say(s, "asked again and kept it")
+        88 => { let _ = Mac.probe(0, "zz") }
+        91 => say(s, "typing again")
+        92 => { let _ = Mac.probe(1, "escape") }
+        94 => { let _ = Mac.probe(2, "j") }
+        96 => { let _ = Mac.probe(2, "j") }
+        98 => say(s, "two command-J from the box")
+        99 => { let _ = Mac.probe(2, "r") }
+        102 => { let _ = Mac.probe(0, " B") }
+        105 => { let _ = Mac.probe(1, "return") }
+        108 => say(s, "renamed from the box")
+        110 => cmds.quit()
         _ => {}
     }
 }

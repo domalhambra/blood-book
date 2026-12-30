@@ -241,7 +241,7 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
         NSDictionary *c = @{ @"return": @"\r", @"escape": @"\x1b", @"up": @"\uF700", @"down": @"\uF701", @"delete": @"\x7f" };
         press(c[t], [k[t] unsignedShortValue], [t isEqual:@"up"] || [t isEqual:@"down"] ? NSEventModifierFlagFunction | NSEventModifierFlagNumericPad : 0);
     } else if (what == 2) { // command and a letter
-        press(t, [t isEqual:@"\x7f"] ? 51 : 0, NSEventModifierFlagCommand);
+        press(t, [@{ @"\x7f": @51, @"j": @38, @"k": @40, @"l": @37, @"r": @15 }[t] unsignedShortValue], NSEventModifierFlagCommand);
     } else if (what == 3) {
         fprintf(stderr, "%s | id=%ld focus=%s editable=%d page=%s\n", t.UTF8String, (long)g_win.windowNumber, g_win.firstResponder == g_page ? "page" : "search", g_page.editable, [g_page.string stringByReplacingOccurrencesOfString:@"\n" withString:@"⏎"].UTF8String);
     }
