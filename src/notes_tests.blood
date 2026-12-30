@@ -1,0 +1,430 @@
+/// Tests for `src/notes.blood`. Uses `TempDir` only; never touches `~/Documents`.
+namespace notebook
+
+fn make_note(name: str, text: str, modified: i64) -> Note {
+    Note { name: name.clone(), text: text.clone(), modified }
+}
+
+fn repeat_str(chunk: str, count: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(chunk.len() * count)
+    for _ in 0..count {
+        b.push_str(chunk)
+    }
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+// ---------------------------------------------------------------------------
+// load
+// ---------------------------------------------------------------------------
+
+test "load creates missing folder and skips hidden, dirs, non-md, invalid utf8" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("nb-load")?
+        defer std.r#test.TempDir.close(move tmp)?
+
+        // Missing nested folder is created automatically.
+        let dir: str = tmp.join("missing/notes")?
+        let empty: Vec<Note> = load(dir)?
+        assert empty.is_empty()
+        assert std.sys.Fs.exists(dir)?
+
+        // Valid markdown notes with explicit timestamps.
+        let p_old: str = std.path.join(dir, "Old.md")
+        let p_tie_b: str = std.path.join(dir, "Beta.md")
+        let p_tie_a: str = std.path.join(dir, "Alpha.md")
+        let p_new: str = std.path.join(dir, "Newest.md")
+        std.sys.Fs.write_atomic(p_old, "older body")?
+        std.sys.Fs.write_atomic(p_tie_b, "beta body")?
+        std.sys.Fs.write_atomic(p_tie_a, "alpha body")?
+        std.sys.Fs.write_atomic(p_new, "newest body")?
+
+        std.sys.Fs.set_times(p_old, std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 1_000_000_000_000i64 } })?
+        std.sys.Fs.set_times(p_tie_b, std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 2_000_000_000_000i64 } })?
+        std.sys.Fs.set_times(p_tie_a, std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 2_000_000_000_000i64 } })?
+        std.sys.Fs.set_times(p_new, std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 3_000_000_000_000i64 } })?
+
+        // Things that must be skipped:
+        // 1. Hidden .md file
+        std.sys.Fs.write_atomic(std.path.join(dir, ".secret.md"), "hidden")?
+        // 2. Non-.md file
+        std.sys.Fs.write_atomic(std.path.join(dir, "plain.txt"), "not markdown")?
+        // 3. Subdirectory named like a .md file, with a nested .md inside
+        let sub: str = std.path.join(dir, "folder.md")
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.Fs.write_atomic(std.path.join(sub, "nested.md"), "should not appear")?
+        // 4. Invalid UTF-8 .md file
+        let bad_bytes: Vec<u8> = [0xffu8, 0xfeu8, 0x80u8, 0x41u8]
+        std.sys.Fs.write(std.path.join(dir, "corrupt.md"), bad_bytes)?
+        // 5. Broken symlink ending in .md (skipped)
+        std.sys.Fs.symlink(std.path.join(dir, "does-not-exist"), std.path.join(dir, "broken.md"))?
+        // 6. Unreadable regular .md file (chmod 000) must not lose the other notes
+        let p_locked: str = std.path.join(dir, "locked.md")
+        std.sys.Fs.write_atomic(p_locked, "cannot read this")?
+        let chmod_off: std.sys.Command = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod_off, "000")
+        std.sys.arg(mut chmod_off, p_locked)
+        let _ = std.sys.Process.run(chmod_off)?
+        defer {
+            let chmod_on: std.sys.Command = std.sys.command("/bin/chmod")
+            std.sys.arg(mut chmod_on, "644")
+            std.sys.arg(mut chmod_on, p_locked)
+            let _ok: bool = try {
+                let _ = std.sys.Process.run(chmod_on)?
+                true
+            } catch {
+                std.sys.IoError { .. } | std.sys.Nonzero { .. } => false,
+            }
+        }
+
+        let notes: Vec<Note> = load(dir)?
+        assert notes.len() == 4u64
+        assert notes[0].name == "Newest"
+        assert notes[0].text == "newest body"
+        assert notes[0].modified == 3000i64
+        // Ties broken by name ascending: Alpha before Beta.
+        assert notes[1].name == "Alpha"
+        assert notes[1].modified == 2000i64
+        assert notes[2].name == "Beta"
+        assert notes[2].modified == 2000i64
+        assert notes[3].name == "Old"
+        assert notes[3].modified == 1000i64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// find
+// ---------------------------------------------------------------------------
+
+test "find handles empty query, partial words, multi-word, and prefix priority" {
+    let notes: Vec<Note> = [
+        make_note("Daily Log", "Notes about cinematography and lighting", 100),
+        make_note("Cinematography", "Lenses and exposure", 90),
+        make_note("Cinema Gear", "Anamorphic lens kit", 80),
+        make_note("Fire Plan 2026", "Crew readiness and water supply", 70),
+        make_note("2026 Fire Plan", "Backup checklist", 60),
+        make_note("🔥 Fire", "Camp safety notes", 50),
+    ]
+
+    // Empty and whitespace-only queries return all notes in original order.
+    assert find(notes, "") == [0u64, 1u64, 2u64, 3u64, 4u64, 5u64]
+    assert find(notes, "   \t ") == [0u64, 1u64, 2u64, 3u64, 4u64, 5u64]
+
+    // Partial word, case-insensitive; title prefixes come first in their original order.
+    // "Cinematography" (1) and "Cinema Gear" (2) start with "cine"; "Daily Log" (0) matches in text.
+    assert find(notes, "cine") == [1u64, 2u64, 0u64]
+    assert find(notes, "CINE") == [1u64, 2u64, 0u64]
+
+    // Multi-word query: must match every word across title or text.
+    // "Fire Plan 2026" (3) has "fire" in title and "water" in text.
+    assert find(notes, "fire water") == [3u64]
+    // "fire plan": title prefix "Fire Plan 2026" (3) comes before "2026 Fire Plan" (4).
+    assert find(notes, "fire plan") == [3u64, 4u64]
+    // Word in title + word in text, case-insensitive; neither starts with "LENS cinema" so order is preserved.
+    assert find(notes, "LENS cinema") == [1u64, 2u64]
+
+    // Non-ASCII title leading byte with short ASCII query never traps on UTF-8 boundary.
+    assert find(notes, "f") == [3u64, 4u64, 5u64]
+
+    // No matches.
+    assert find(notes, "unmatchedword").is_empty()
+    assert find(notes, "cinema water").is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// best
+// ---------------------------------------------------------------------------
+
+test "best selects exact match, else first prefix hit, else none" {
+    let notes: Vec<Note> = [
+        make_note("Other", "mentions note", 100),
+        make_note("Notebook Ideas", "drafts", 90),
+        make_note("note", "exact match", 80),
+        make_note("Notes", "more drafts", 70),
+    ]
+
+    // Empty query -> None.
+    let all: Vec<u64> = find(notes, "")
+    assert best(notes, all, "").is_none()
+    assert best(notes, all, "   ").is_none()
+
+    // Exact title match ignoring case beats earlier prefix hits.
+    // hits for "NOTE": prefix hits [1, 2, 3], then body hit [0]. Exact match is index 2 ("note").
+    let hits_note: Vec<u64> = find(notes, "NOTE")
+    assert hits_note == [1u64, 2u64, 3u64, 0u64]
+    assert best(notes, hits_note, "NOTE") == .Some(2u64)
+
+    // No exact match -> first hit whose title starts with query (returns index in notes!).
+    let hits_noteb: Vec<u64> = find(notes, "noteb")
+    assert hits_noteb == [1u64]
+    assert best(notes, hits_noteb, "noteb") == .Some(1u64)
+
+    // Matches only in body (not title prefix) -> None.
+    let hits_drafts: Vec<u64> = find(notes, "drafts")
+    assert hits_drafts == [1u64, 3u64]
+    assert best(notes, hits_drafts, "drafts").is_none()
+
+    // Empty hits -> None.
+    let no_hits: Vec<u64> = []
+    assert best(notes, no_hits, "note").is_none()
+}
+
+// ---------------------------------------------------------------------------
+// clean_name
+// ---------------------------------------------------------------------------
+
+test "clean_name sanitizes, drops leading dots, truncates utf8 safely at 200 bytes" {
+    assert clean_name("  Hello World  ") == "Hello World"
+    assert clean_name("2026/05/01: Meeting") == "2026-05-01- Meeting"
+    assert clean_name("a\tb\nc\rd\x07e\x7ff") == "a-b-c-d-e-f"
+    assert clean_name(".hidden") == "hidden"
+    assert clean_name("...dots") == "dots"
+    assert clean_name("  . . leading  ") == "leading"
+    assert clean_name("") == "Untitled"
+    assert clean_name("   \t\n  ") == "Untitled"
+    assert clean_name("...") == "Untitled"
+    assert clean_name(" . . ") == "Untitled"
+
+    // Emoji cut at 200 bytes: 198 'a' + 4-byte emoji = 202 bytes -> must drop the emoji, giving 198 bytes.
+    let prefix198: str = repeat_str("a", 198u64)
+    let cut_emoji: str = clean_name("${prefix198}😀")
+    assert cut_emoji.len() == 198u64
+    assert cut_emoji == prefix198
+
+    // 196 'a' + 4-byte emoji = 200 bytes -> fits completely!
+    let prefix196: str = repeat_str("a", 196u64)
+    let fit_emoji: str = clean_name("${prefix196}😀")
+    assert fit_emoji.len() == 200u64
+    assert fit_emoji == "${prefix196}😀"
+
+    // 51 4-byte emojis = 204 bytes -> 50 emojis = 200 bytes.
+    let many_emojis: str = clean_name(repeat_str("🔥", 51u64))
+    assert many_emojis.len() == 200u64
+    assert many_emojis == repeat_str("🔥", 50u64)
+
+    // 1 'a' + 50 4-byte emojis = 201 bytes -> 1 'a' + 49 emojis = 197 bytes.
+    let shifted_emojis: str = clean_name("a${repeat_str("🔥", 50u64)}")
+    assert shifted_emojis.len() == 197u64
+    assert shifted_emojis == "a${repeat_str("🔥", 49u64)}"
+}
+
+// ---------------------------------------------------------------------------
+// free_name
+// ---------------------------------------------------------------------------
+
+test "free_name avoids collisions ignoring case" {
+    let notes: Vec<Note> = [
+        make_note("Journal", "", 10),
+        make_note("journal 2", "", 9),
+        make_note("JOURNAL 3", "", 8),
+        make_note("Untitled", "", 7),
+    ]
+
+    assert free_name(notes, "Fresh Note") == "Fresh Note"
+    assert free_name(notes, "  a/b:c  ") == "a-b-c"
+    assert free_name(notes, "journal") == "journal 4"
+    assert free_name(notes, "Journal") == "Journal 4"
+    assert free_name(notes, "...") == "Untitled 2"
+
+    // Single case-only collision.
+    let single: Vec<Note> = [make_note("Alpha", "", 1)]
+    assert free_name(single, "alpha") == "alpha 2"
+}
+
+// ---------------------------------------------------------------------------
+// save
+// ---------------------------------------------------------------------------
+
+test "save writes atomically and overwrites existing notes cleanly" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("nb-save")?
+        defer std.r#test.TempDir.close(move tmp)?
+
+        let dir: str = tmp.join("vault")?
+        save(dir, "First", "# Hello\n\nInitial version with emoji 🔥.")?
+        let notes1: Vec<Note> = load(dir)?
+        assert notes1.len() == 1u64
+        assert notes1[0].name == "First"
+        assert notes1[0].text == "# Hello\n\nInitial version with emoji 🔥."
+
+        // Save over existing note with shorter content.
+        save(dir, "First", "Short")?
+        let notes2: Vec<Note> = load(dir)?
+        assert notes2.len() == 1u64
+        assert notes2[0].text == "Short"
+
+        // No temporary files left behind in directory.
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
+        assert entries.len() == 1u64
+        assert entries[0].name == "First.md"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// rename_note
+// ---------------------------------------------------------------------------
+
+test "rename_note renames, refuses collisions, and handles case-only renames" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("nb-rename")?
+        defer std.r#test.TempDir.close(move tmp)?
+
+        let dir: str = tmp.path()
+        save(dir, "alpha", "alpha content")?
+        save(dir, "Beta", "beta content")?
+
+        // Refused rename: target exists (exact name).
+        let refused_exact: bool = try {
+            rename_note(dir, "alpha", "Beta")?
+            false
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.Exists, .. } => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert refused_exact
+        assert std.sys.Fs.read_text(std.path.join(dir, "alpha.md"))? == "alpha content"
+        assert std.sys.Fs.read_text(std.path.join(dir, "Beta.md"))? == "beta content"
+
+        // Refused rename: target exists differing only in case.
+        let refused_case: bool = try {
+            rename_note(dir, "alpha", "beta")?
+            false
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.Exists, .. } => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert refused_case
+        assert std.sys.Fs.read_text(std.path.join(dir, "alpha.md"))? == "alpha content"
+        assert std.sys.Fs.read_text(std.path.join(dir, "Beta.md"))? == "beta content"
+
+        // Refused rename: missing source.
+        let refused_missing: bool = try {
+            rename_note(dir, "ghost", "gamma")?
+            false
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert refused_missing
+
+        // Capital-letters-only rename on Mac disk: "alpha" -> "Alpha".
+        rename_note(dir, "alpha", "Alpha")?
+        let entries_after_case: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
+        assert entries_after_case.len() == 2u64
+        assert entries_after_case[0].name == "Alpha.md"
+        assert entries_after_case[1].name == "Beta.md"
+        assert std.sys.Fs.read_text(std.path.join(dir, "Alpha.md"))? == "alpha content"
+
+        // Same-name rename is a no-op.
+        rename_note(dir, "Alpha", "Alpha")?
+        assert std.sys.Fs.read_text(std.path.join(dir, "Alpha.md"))? == "alpha content"
+
+        // Normal rename to a new name.
+        rename_note(dir, "Alpha", "Gamma")?
+        let entries_final: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
+        assert entries_final.len() == 2u64
+        assert entries_final[0].name == "Beta.md"
+        assert entries_final[1].name == "Gamma.md"
+        assert std.sys.Fs.read_text(std.path.join(dir, "Gamma.md"))? == "alpha content"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// preview
+// ---------------------------------------------------------------------------
+
+test "preview collapses whitespace, strips leading markdown marks, keeps utf8 intact" {
+    assert preview("", 50u64) == ""
+    assert preview("hello", 0u64) == ""
+    assert preview("  ### \n > - *  ", 50u64) == ""
+    assert preview("# Heading\n\nBody   text\twith\nlines", 100u64) == "Heading Body text with lines"
+    assert preview("> Quote\n- Bullet\n* Star", 100u64) == "Quote Bullet Star"
+    assert preview("A - B * C # D > E", 100u64) == "A - B * C # D > E"
+    assert preview("hello world", 5u64) == "hello"
+    assert preview("hello world", 6u64) == "hello"
+    assert preview("hello world", 7u64) == "hello w"
+    assert preview("héllo 😀 world", 7u64) == "héllo 😀"
+    assert preview("🔥🎉🚀✨", 2u64) == "🔥🎉"
+}
+
+// ---------------------------------------------------------------------------
+// when
+// ---------------------------------------------------------------------------
+
+test "when formats relative ages across every boundary" {
+    let now: i64 = 1_800_000_000i64
+    let day: i64 = 86_400i64
+
+    assert when(now + 10i64, now) == "Now"
+    assert when(now, now) == "Now"
+    assert when(now - 59i64, now) == "Now"
+    assert when(now - 60i64, now) == "1m"
+    assert when(now - 300i64, now) == "5m"
+    assert when(now - 3599i64, now) == "59m"
+    assert when(now - 3600i64, now) == "1h"
+    assert when(now - 10800i64, now) == "3h"
+    assert when(now - 86399i64, now) == "23h"
+    assert when(now - day, now) == "1d"
+    assert when(now - 2i64 * day, now) == "2d"
+    assert when(now - 6i64 * day, now) == "6d"
+    assert when(now - 7i64 * day, now) == "1w"
+    assert when(now - 14i64 * day, now) == "2w"
+    assert when(now - 56i64 * day, now) == "8w"
+    assert when(now - 62i64 * day, now) == "8w"
+    assert when(now - 63i64 * day, now) == "2mo"
+    assert when(now - 90i64 * day, now) == "3mo"
+    assert when(now - 330i64 * day, now) == "11mo"
+    assert when(now - 364i64 * day, now) == "11mo"
+    assert when(now - 365i64 * day, now) == "1y"
+    assert when(now - 730i64 * day, now) == "2y"
+}
+
+// ---------------------------------------------------------------------------
+// find performance (5,000 notes x 2 KB)
+// ---------------------------------------------------------------------------
+
+test "find speed on 5000 notes of 2KB each" {
+    provide { std.sys.Host } {
+        let filler: str = repeat_str("The quick brown fox jumps over the lazy dog in the Sierra Nevada. ", 32u64)
+        let notes: Vec<Note> = Vec.with_capacity(5000u64)
+        for i in 0..5000u64 {
+            let name: str = if i == 1234u64 {
+                "Cinematography Notes"
+            } else if i == 4321u64 {
+                "Field Guide $i"
+            } else {
+                "Note $i"
+            }
+            let text: str = if i == 4321u64 {
+                "$filler cinematography lens test"
+            } else {
+                "$filler entry $i"
+            }
+            notes.push(Note { name, text, modified: 1_800_000_000i64 - i.to_i64() })
+        }
+        assert notes[0].text.len() >= 2048u64
+
+        // Warm up once, then time 20 searches for single-word and multi-word queries.
+        let warm: Vec<u64> = find(notes, "cine")
+        assert warm == [1234u64, 4321u64]
+        let warm2: Vec<u64> = find(notes, "sierra cinematography")
+        assert warm2 == [1234u64, 4321u64]
+
+        let runs: u64 = 20u64
+        let t1: std.time.Timer = std.time.Timer.start()
+        for _ in 0..runs {
+            let h: Vec<u64> = find(notes, "cine")
+            assert h.len() == 2u64
+        }
+        let avg1_us: u64 = t1.elapsed_ns() / (runs * 1000u64)
+
+        let t2: std.time.Timer = std.time.Timer.start()
+        for _ in 0..runs {
+            let h: Vec<u64> = find(notes, "sierra cinematography")
+            assert h.len() == 2u64
+        }
+        let avg2_us: u64 = t2.elapsed_ns() / (runs * 1000u64)
+
+        std.sys.Stdio.eprintln("find(5000 x 2KB, 'cine'): avg ${avg1_us} us (${avg1_us / 1000u64}.${(avg1_us % 1000u64) / 100u64} ms)")
+        std.sys.Stdio.eprintln("find(5000 x 2KB, 'sierra cinematography'): avg ${avg2_us} us (${avg2_us / 1000u64}.${(avg2_us % 1000u64) / 100u64} ms)")
+    }
+}
