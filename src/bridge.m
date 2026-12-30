@@ -13,8 +13,11 @@ static NSTextView *g_page;
 static bool g_loading, g_dark;
 static float g_top;
 static NSArray<NSString *> *g_words;
+static NSString *const kWord = @"notebook.word", *const kSoft = @"notebook.soft";
+static NSTextStorage *g_live;   // the note being written by voice
+static NSUInteger g_at;         // where its next word goes
 
-static void post(NSString *name) {
+void nb_post(NSString *name) {
     [g_events addObject:name];
     (void)!write(g_pipe[1], "x", 1);
 }
@@ -63,11 +66,12 @@ static void each(NSString *pattern, NSString *text, void (^use)(NSTextCheckingRe
 }
 
 // Light Markdown styling. It changes how the text looks, never the text.
-static void style_page(void) {
-    NSTextStorage *ts = g_page.textStorage;
+static void style(NSTextStorage *ts) {
     NSString *t = ts.string;
+    NSRange all = NSMakeRange(0, ts.length);
     [ts beginEditing];
-    [ts setAttributes:base_style() range:NSMakeRange(0, ts.length)];
+    [ts removeAttribute:NSLinkAttributeName range:all];
+    [ts addAttributes:base_style() range:all];
     each(@"^(#{1,6})[ \\t]+(.*)$", t, ^(NSTextCheckingResult *m) {
         CGFloat size = MAX(16, 24 - 2 * (CGFloat)[m rangeAtIndex:1].length);
         [ts addAttribute:NSFontAttributeName value:[NSFont systemFontOfSize:size weight:NSFontWeightSemibold] range:m.range];
@@ -79,7 +83,25 @@ static void style_page(void) {
     each(@"^>.*$", t, ^(NSTextCheckingResult *m) {
         [ts addAttribute:NSForegroundColorAttributeName value:NSColor.secondaryLabelColor range:m.range];
     });
+    // `[12:04]` at the start of a paragraph plays that moment. `[Audio, ...](file)` plays from the start.
+    NSFont *small = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+    each(@"^\\[(?:(\\d+):)?(\\d+):(\\d\\d)\\]", t, ^(NSTextCheckingResult *m) {
+        NSRange h = [m rangeAtIndex:1];
+        int s = (h.length ? [t substringWithRange:h].intValue * 3600 : 0) + [t substringWithRange:[m rangeAtIndex:2]].intValue * 60 + [t substringWithRange:[m rangeAtIndex:3]].intValue;
+        [ts addAttributes:@{ NSLinkAttributeName: [NSString stringWithFormat:@"%d", s], NSFontAttributeName: small } range:m.range];
+    });
+    each(@"^\\[Audio[^\\]\\n]*\\]\\([^)\\n]+\\)", t, ^(NSTextCheckingResult *m) {
+        [ts addAttributes:@{ NSLinkAttributeName: @"0", NSFontAttributeName: small } range:m.range];
+    });
+    [ts enumerateAttribute:kSoft inRange:all options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+        (void)stop;
+        if (v) [ts addAttribute:NSForegroundColorAttributeName value:NSColor.secondaryLabelColor range:r];
+    }];
     [ts endEditing];
+}
+
+static void style_page(void) {
+    style(g_page.textStorage);
     g_page.typingAttributes = base_style();
 }
 
@@ -98,18 +120,30 @@ static void show_marks(void) {
     }
 }
 
-@interface NotebookPage : NSObject <NSTextViewDelegate>
+@interface NotebookPage : NSObject <NSTextViewDelegate, NSTextStorageDelegate>
 @end
 @implementation NotebookPage
+- (void)textStorage:(NSTextStorage *)ts didProcessEditing:(NSTextStorageEditActions)did range:(NSRange)r changeInLength:(NSInteger)by {
+    // Keep the voice's place when text before it changes.
+    if (ts == g_live && (did & NSTextStorageEditedCharacters) && r.location < g_at) g_at = (NSUInteger)MAX((NSInteger)r.location, (NSInteger)g_at + by);
+}
+- (BOOL)textView:(NSTextView *)v clickedOnLink:(id)link atIndex:(NSUInteger)at {
+    // The audio is the nearest link above the time, or the first one below it.
+    NSString *t = v.string;
+    __block NSString *file = nil;
+    each(@"^\\[Audio[^\\]\\n]*\\]\\(([^)\\n]+)\\)", t, ^(NSTextCheckingResult *m) { if (!file || m.range.location <= at) file = [t substringWithRange:[m rangeAtIndex:1]]; });
+    nb_post(file ? [NSString stringWithFormat:@"hear %@ %@", link, file] : @"E The audio for this was deleted.");
+    return YES;
+}
 - (void)textDidChange:(NSNotification *)n {
     (void)n;
     if (g_loading) return;
     if (!g_page.hasMarkedText) { style_page(); show_marks(); }
-    post(@"edit");
+    nb_post(@"edit");
 }
 - (BOOL)textView:(NSTextView *)v doCommandBySelector:(SEL)c {
     (void)v;
-    if (c == @selector(cancelOperation:)) { post(@"find"); return YES; }
+    if (c == @selector(cancelOperation:)) { nb_post(@"find"); return YES; }
     return NO;
 }
 @end
@@ -145,19 +179,20 @@ int32_t nb_attach(void) {
     g_page.accessibilityLabel = @"Note";
     g_delegate = [NotebookPage new];
     g_page.delegate = g_delegate;
+    g_page.linkTextAttributes = @{ NSForegroundColorAttributeName: NSColor.controlAccentColor, NSCursorAttributeName: NSCursor.pointingHandCursor };
     g_page.typingAttributes = base_style();
     g_scroll.documentView = g_page;
     [g_win.contentView addSubview:g_scroll];
     nb_layout(g_top);
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResizeNotification object:g_win queue:nil usingBlock:^(NSNotification *n) { (void)n; nb_layout(g_top); }];
-    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:g_win queue:nil usingBlock:^(NSNotification *n) { (void)n; post(@"front"); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:g_win queue:nil usingBlock:^(NSNotification *n) { (void)n; nb_post(@"front"); }];
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         NSEventModifierFlags f = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
         if (f != NSEventModifierFlagCommand) return e;
         NSString *k = e.charactersIgnoringModifiers;
         NSString *name = [k isEqual:@"l"] ? @"find" : [k isEqual:@"r"] ? @"rename" : [k isEqual:@"j"] ? @"next" : [k isEqual:@"k"] ? @"back" : e.keyCode == 51 ? @"trash" : nil;
         if (!name) return e;
-        post(name);
+        nb_post(name);
         return nil;
     }];
     return 1;
@@ -175,7 +210,7 @@ int32_t nb_layout(float top) {
 int32_t nb_set_text(const uint8_t *s, size_t n, uint32_t editable) {
     if (!g_page) return -1;
     g_loading = true;
-    g_page.string = take(s, n);
+    [g_page.layoutManager replaceTextStorage:[[NSTextStorage alloc] initWithString:take(s, n)]];
     g_page.editable = editable != 0;
     style_page();
     show_marks();
@@ -206,6 +241,140 @@ int32_t nb_focus(uint32_t page) {
     }
     for (NSView *v in g_win.contentView.subviews) if ([v.className isEqualToString:@"UiMetalView"]) { [g_win makeFirstResponder:v]; return 0; }
     return -1;
+}
+
+int64_t nb_stamp(uint32_t form, uint8_t *buf, size_t len) {
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    f.dateFormat = form ? @"MMM d 'at' h.mm a" : @"yyyy-MM-dd-HHmmss";
+    return give([f stringFromDate:NSDate.date], buf, len);
+}
+
+int32_t nb_wait(uint32_t ms) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:ms / 1000.0]];
+    return 0;
+}
+
+// Changes the live note without moving the person's cursor or selection.
+static void change(NSRange r, NSAttributedString *with) {
+    bool shown = g_page.textStorage == g_live;
+    NSRange sel = g_page.selectedRange;
+    NSUInteger end = r.location + with.length;
+    [g_live replaceCharactersInRange:r withAttributedString:with];
+    g_at = MAX(g_at, end);
+    if (!shown) return;
+    NSInteger grow = (NSInteger)with.length - (NSInteger)r.length;
+    if (r.length && sel.location >= NSMaxRange(r)) sel.location = (NSUInteger)((NSInteger)sel.location + grow);
+    else if (sel.location > r.location) sel.location = r.length ? MIN(sel.location, end) : (NSUInteger)((NSInteger)sel.location + grow);
+    if (NSMaxRange(sel) <= g_live.length) g_page.selectedRange = sel;
+}
+
+static NSRange word_range(uint64_t id) {
+    // Live words are near the end of what was written, so look backwards.
+    NSRange hit = NSMakeRange(NSNotFound, 0);
+    NSUInteger i = g_live.length;
+    while (id && i > 0) {
+        NSRange r;
+        NSNumber *v = [g_live attribute:kWord atIndex:i - 1 longestEffectiveRange:&r inRange:NSMakeRange(0, g_live.length)];
+        if (v && v.unsignedLongLongValue == id) hit = hit.location == NSNotFound ? r : NSUnionRange(hit, r);
+        i = r.location;
+    }
+    return hit;
+}
+
+static NSAttributedString *word(NSString *t, uint64_t id, bool soft) {
+    NSMutableDictionary *a = [base_style() mutableCopy];
+    a[kWord] = @(id);
+    if (soft) { a[kSoft] = @YES; a[NSForegroundColorAttributeName] = NSColor.secondaryLabelColor; }
+    return [[NSAttributedString alloc] initWithString:t attributes:a];
+}
+
+static void put(uint64_t after, NSString *t, uint64_t id, bool soft) {
+    NSRange r = word_range(after);
+    NSUInteger at = r.location == NSNotFound ? MIN(g_at, g_live.length) : NSMaxRange(r);
+    if (soft && at > 0 && ![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[g_live.string characterAtIndex:at - 1]]) t = [@" " stringByAppendingString:t];
+    // Follow along only when the end of the note is already in view.
+    bool follow = g_page.textStorage == g_live && NSMaxY(g_page.visibleRect) >= NSMaxY(g_page.bounds) - 40;
+    change(NSMakeRange(at, 0), word(t, id, soft));
+    g_at = at + t.length;
+    if (follow) [g_page scrollRangeToVisible:NSMakeRange(g_at, 0)];
+}
+
+int32_t nb_live_begin(uint32_t at_cursor) {
+    if (!g_page) return -1;
+    g_live = g_page.textStorage;
+    g_live.delegate = g_delegate;
+    NSRange sel = g_page.selectedRange;
+    g_at = at_cursor && (sel.location > 0 || g_live.length == 0) ? NSMaxRange(sel) : g_live.length;
+    return 0;
+}
+int32_t nb_live_show(void) {
+    if (!g_live) return -1;
+    g_loading = true;
+    if (g_page.textStorage != g_live) [g_page.layoutManager replaceTextStorage:g_live];
+    g_page.editable = YES;
+    style_page();
+    show_marks();
+    [g_page.undoManager removeAllActions];
+    [g_page scrollRangeToVisible:NSMakeRange(MIN(g_at, g_live.length), 0)];
+    g_loading = false;
+    return 0;
+}
+int32_t nb_live_end(void) { g_live.delegate = nil; g_live = nil; return 0; }
+int64_t nb_live_len(void) { return g_live ? (int64_t)[g_live.string lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : -1; }
+int64_t nb_live_get(uint8_t *buf, size_t len) { return g_live ? give(g_live.string, buf, len) : -1; }
+int32_t nb_live_add(const uint8_t *s, size_t n) {
+    if (!g_live) return -1;
+    // Speaking into the middle of a sentence leaves two spaces where the last word ends.
+    if (g_at > 0 && g_at < g_live.length && [g_live.string characterAtIndex:g_at] == ' ' && [g_live.string characterAtIndex:g_at - 1] == ' ') change(NSMakeRange(g_at, 1), [NSAttributedString new]);
+    NSUInteger keep = g_at;
+    change(NSMakeRange(g_live.length, 0), [[NSAttributedString alloc] initWithString:take(s, n) attributes:base_style()]);
+    if (keep < g_live.length - take(s, n).length) g_at = keep;
+    style(g_live);
+    return 0;
+}
+int32_t nb_word_put(uint64_t after, uint64_t id, const uint8_t *s, size_t n) { if (!g_live) return -1; put(after, [take(s, n) stringByAppendingString:@" "], id, true); return 0; }
+int32_t nb_word_mark(uint64_t after, uint64_t id, const uint8_t *s, size_t n) { if (!g_live) return -1; put(after, take(s, n), id, false); style(g_live); return 0; }
+int32_t nb_word_change(uint64_t id, const uint8_t *s, size_t n) {
+    NSRange r = word_range(id);
+    if (r.location == NSNotFound) return -1;
+    NSString *lead = [g_live.string characterAtIndex:r.location] == ' ' ? @" " : @"";
+    change(r, word([NSString stringWithFormat:@"%@%@ ", lead, take(s, n)], id, true));
+    return 0;
+}
+int32_t nb_word_drop(uint64_t id) {
+    NSRange r = word_range(id);
+    if (r.location == NSNotFound) return -1;
+    change(r, [NSAttributedString new]);
+    return 0;
+}
+int64_t nb_word_text(uint64_t id, uint8_t *buf, size_t len) {
+    NSRange r = word_range(id);
+    if (r.location == NSNotFound) return -1;
+    return give([[g_live.string substringWithRange:r] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet], buf, len);
+}
+int32_t nb_word_settle(uint64_t tail) {
+    if (!g_live) return -1;
+    NSRange all = NSMakeRange(0, g_live.length), keep = word_range(tail);
+    [g_live removeAttribute:kSoft range:all];
+    [g_live removeAttribute:kWord range:all];
+    if (keep.location != NSNotFound) [g_live addAttribute:kWord value:@(tail) range:keep];
+    style(g_live);
+    if (g_page.textStorage == g_live) show_marks();
+    return 0;
+}
+
+int32_t nb_audio_gone(const uint8_t *path, size_t n) {
+    NSTextStorage *ts = g_page.textStorage;
+    NSString *tail = [NSString stringWithFormat:@"](%@)", take(path, n)];
+    NSRange r = [ts.string rangeOfString:tail];
+    if (r.location == NSNotFound) return -1;
+    NSRange line = [ts.string lineRangeForRange:r];
+    NSUInteger from = [ts.string rangeOfString:@"[" options:0 range:line].location;
+    [ts replaceCharactersInRange:NSMakeRange(from, NSMaxRange(r) - from) withString:@"(Audio deleted)"];
+    style_page();
+    nb_post(@"edit");
+    return 0;
 }
 
 int32_t nb_dark(void) {
@@ -242,6 +411,20 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
         press(c[t], [k[t] unsignedShortValue], [t isEqual:@"up"] || [t isEqual:@"down"] ? NSEventModifierFlagFunction | NSEventModifierFlagNumericPad : 0);
     } else if (what == 2) { // command and a letter
         press(t, [@{ @"\x7f": @51, @"j": @38, @"k": @40, @"l": @37, @"r": @15 }[t] unsignedShortValue], NSEventModifierFlagCommand);
+    } else if (what == 4) { // select a word on the page and type another, as `old>new`
+        NSArray *p = [t componentsSeparatedByString:@">"];
+        NSRange r = [g_page.string rangeOfString:p[0]];
+        if (r.location == NSNotFound) return -1;
+        g_page.selectedRange = r;
+        for (NSUInteger i = 0; i < [p[1] length]; i++) [g_page insertText:[p[1] substringWithRange:NSMakeRange(i, 1)] replacementRange:NSMakeRange(NSNotFound, 0)];
+    } else if (what == 5) { // click a time mark
+        NSRange r = [g_page.string rangeOfString:t options:NSBackwardsSearch];
+        id link = r.location == NSNotFound ? nil : [g_page.textStorage attribute:NSLinkAttributeName atIndex:r.location effectiveRange:NULL];
+        if (link) [g_delegate textView:g_page clickedOnLink:link atIndex:r.location];
+        else fprintf(stderr, "no link at %s\n", t.UTF8String);
+    } else if (what == 6) { // put the cursor after a word
+        NSRange r = [g_page.string rangeOfString:t];
+        if (r.location != NSNotFound) g_page.selectedRange = NSMakeRange(NSMaxRange(r), 0);
     } else if (what == 3) {
         fprintf(stderr, "%s | id=%ld focus=%s editable=%d page=%s\n", t.UTF8String, (long)g_win.windowNumber, g_win.firstResponder == g_page ? "page" : "search", g_page.editable, [g_page.string stringByReplacingOccurrencesOfString:@"\n" withString:@"⏎"].UTF8String);
     }

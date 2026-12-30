@@ -1,0 +1,83 @@
+namespace notebook
+
+/// Applies steps to a plain list of words, standing in for the page.
+priv fn apply(mut page: Vec<(u64, str)>, steps: Vec<Step>) fails { std.NotFound } {
+    for s in steps {
+        match s {
+            .Put { after, id, text } => {
+                let at: u64 = 0
+                for i in 0u64..page.len() { if page[i].0 == after { at = i + 1 } }
+                page.insert(at, (id, text.clone()))?
+            }
+            .Change { id, text } => { for i in 0u64..page.len() { if page[i].0 == id { page[i] = (id, text.clone()) } } }
+            .Drop { id } => { for i in 0u64..page.len() { if page[i].0 == id { let _ = page.remove(i)?; break } } }
+        }
+    }
+}
+
+priv fn page_marks(l: Live, page: Vec<(u64, str)>) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for w in l.words {
+        let m = Mark.Gone
+        for p in page { if p.0 == w.id { m = if p.1 == w.heard { Mark.Same } else { Mark.Edited } } }
+        out.push(m)
+    }
+    out
+}
+
+priv fn page_text(page: Vec<(u64, str)>) -> str {
+    let s = ""
+    for p in page { if s.len() > 0 { s.push(" ") }; s.push(p.1) }
+    s
+}
+
+priv fn hear(mut l: Live, mut page: Vec<(u64, str)>, text: str, last: bool) fails { std.NotFound } {
+    let m = page_marks(l, page)
+    let steps = l.hear(text, m, last)
+    apply(mut page, steps)?
+}
+
+priv fn edit(mut page: Vec<(u64, str)>, from: str, to: str) {
+    for i in 0u64..page.len() { if page[i].1 == from { let id = page[i].0; page[i] = (id, to.clone()) } }
+}
+
+test "a growing phrase is revised in place" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    hear(mut l, mut page, "bring the.", false)?
+    hear(mut l, mut page, "bring the neck in", false)?
+    hear(mut l, mut page, "Bring the neg in on the shadow side.", true)?
+    assert page_text(page) == "Bring the neg in on the shadow side."
+    hear(mut l, mut page, "Then decide", false)?
+    assert page_text(page) == "Bring the neg in on the shadow side. Then decide"
+}
+
+test "an edited word stays edited while more words arrive" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    hear(mut l, mut page, "bring the neck", false)?
+    edit(mut page, "neck", "neg")
+    hear(mut l, mut page, "bring the neck in on", false)?
+    hear(mut l, mut page, "bring the deck in on the shadow", false)?
+    hear(mut l, mut page, "bring the neck in on the shadow side", true)?
+    assert page_text(page) == "bring the neg in on the shadow side"
+}
+
+test "a deleted word does not come back" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    hear(mut l, mut page, "so um bring the", false)?
+    let _ = page.remove(1)?
+    hear(mut l, mut page, "so um bring the neg in", false)?
+    hear(mut l, mut page, "So, um, bring the neg in.", true)?
+    assert page_text(page) == "So, bring the neg in."
+}
+
+test "deleting the newest word keeps later speech" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    hear(mut l, mut page, "bring the lamp", false)?
+    let _ = page.remove(2)?
+    hear(mut l, mut page, "bring the lamp up a stop", true)?
+    assert page_text(page) == "bring the up a stop"
+}

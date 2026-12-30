@@ -1,6 +1,6 @@
 # Voice notebook
 
-A Mac notebook that finds or starts a note from one box. Listening, speaking and speaker labels come next.
+A Mac notebook that finds or starts a note from one box, and writes down what you say or what your Mac plays. Speaker labels come next.
 Written in Blood 0.0.22, with a small Objective-C bridge to Apple's text editor.
 
 Notes are plain Markdown files in `~/Documents/Notebook`.

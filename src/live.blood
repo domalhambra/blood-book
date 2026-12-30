@@ -1,0 +1,122 @@
+/// Merges each new reading of a spoken phrase into the document without touching words the
+/// person has edited. Pure: it returns the steps, and the window applies them.
+namespace notebook
+
+/// A word on the page. `heard` is what the model last said, which may differ from the page.
+pub struct Word { pub id: u64, pub heard: str }
+
+/// What the page holds for a word now.
+@derive(Copy, Eq) pub enum Mark { Same, Edited, Gone }
+
+@derive(Eq) pub enum Step {
+    Put { after: u64, id: u64, text: str }
+    Change { id: u64, text: str }
+    Drop { id: u64 }
+}
+
+pub struct Live { pub words: Vec<Word> = [], pub tail: u64 = 0, pub next: u64 = 1 }
+
+pub fn split(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b == 32u8 || b == 10u8 {
+            if cur.len() > 0 { out.push(cur.clone()); cur = "" }
+        } else { cur.push(text[i..i + 1]) }
+    }
+    if cur.len() > 0 { out.push(cur) }
+    out
+}
+
+/// Lowercase letters and digits only, so "Building." and "building" count as the same word.
+priv fn key(w: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(w) {
+        if b >= 65u8 && b <= 90u8 { out.push(b + 32u8) }
+        else if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b >= 128u8 { out.push(b) }
+    }
+    out
+}
+
+/// Pairs (old, new) of words that match, in order (longest common subsequence).
+priv fn matches(old: Vec<Word>, new: Vec<str>) -> Vec<(u64, u64)> {
+    let a: Vec<Vec<u8>> = []
+    for w in old { a.push(key(w.heard)) }
+    let b: Vec<Vec<u8>> = []
+    for w in new { b.push(key(w)) }
+    let n = a.len()
+    let m = b.len()
+    let t: Vec<u64> = Vec.filled((n + 1) * (m + 1), 0u64)
+    let i = n
+    while i > 0 {
+        i -= 1
+        let j = m
+        while j > 0 {
+            j -= 1
+            let down = t[(i + 1) * (m + 1) + j]
+            let right = t[i * (m + 1) + j + 1]
+            t[i * (m + 1) + j] = if a[i] == b[j] { t[(i + 1) * (m + 1) + j + 1] + 1 } else if down > right { down } else { right }
+        }
+    }
+    let out: Vec<(u64, u64)> = []
+    let x: u64 = 0
+    let y: u64 = 0
+    while x < n && y < m {
+        if a[x] == b[y] { out.push((x, y)); x += 1; y += 1 }
+        else if t[(x + 1) * (m + 1) + y] >= t[x * (m + 1) + y + 1] { x += 1 } else { y += 1 }
+    }
+    out
+}
+
+/// Takes the next reading of the current phrase. `marks[i]` says what the page holds for word i.
+pub fn Live.hear(mut l: Live, text: str, marks: Vec<Mark>, last: bool) -> Vec<Step> {
+    let new = split(text)
+    let steps: Vec<Step> = []
+    let pairs = matches(l.words, new)
+    pairs.push((l.words.len(), new.len()))
+    let kept: Vec<Word> = []
+    let anchor = l.tail
+    let a: u64 = 0
+    let c: u64 = 0
+    for p in pairs {
+        let (b, d) = p
+        let touched = false
+        for i in a..b { if marks[i] != .Same { touched = true } }
+        let common = if b - a < d - c { b - a } else { d - c }
+        for i in a..b {
+            let id = l.words[i].id
+            let k = i - a
+            if k < common {
+                let w = new[c + k].clone()
+                if !touched && w != l.words[i].heard { steps.push(.Change { id, text: w.clone() }) }
+                kept.push(Word { id, heard: w })
+                if marks[i] != .Gone { anchor = id }
+            } else if touched {
+                kept.push(Word { id, heard: l.words[i].heard.clone() })
+                if marks[i] != .Gone { anchor = id }
+            } else { steps.push(.Drop { id }) }
+        }
+        // Words added in the middle of an edited stretch are left out; at the end they are new speech.
+        if !touched || b == l.words.len() {
+            for k in (c + common)..d {
+                let id = l.next
+                l.next += 1
+                steps.push(.Put { after: anchor, id, text: new[k].clone() })
+                kept.push(Word { id, heard: new[k].clone() })
+                anchor = id
+            }
+        }
+        if b < l.words.len() {
+            let id = l.words[b].id
+            if marks[b] == .Same && new[d] != l.words[b].heard { steps.push(.Change { id, text: new[d].clone() }) }
+            kept.push(Word { id, heard: new[d].clone() })
+            if marks[b] != .Gone { anchor = id }
+        }
+        a = b + 1
+        c = d + 1
+    }
+    l.words = move kept
+    if last { l.words = []; l.tail = anchor }
+    steps
+}

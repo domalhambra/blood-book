@@ -1,0 +1,28 @@
+namespace notebook
+
+test "clock shows hours only when needed" {
+    assert clock(0) == "0:00" && clock(65) == "1:05" && clock(3725) == "1:02:05"
+}
+
+test "paragraphs open at a sentence end after half a minute, or after a minute" {
+    assert !opens_paragraph(10000, "Done.") && opens_paragraph(31000, "Done.") && !opens_paragraph(31000, "and then") && opens_paragraph(61000, "and then")
+}
+
+test "the last audio link is the note's audio" {
+    assert audio_of("Hello\n\n[1:05] words (aside)") is .None
+    assert audio_of("[Audio, Dec 30](audio/a.aac)\n\n[0:00] hi\n\n[Audio, Dec 31](audio/b.aac)\n") == .Some("audio/b.aac")
+    assert audio_of("(Audio deleted)\n[0:00] hi") is .None
+}
+
+test "engine lines" {
+    let .Some((kind, at, text)) = heard("F 1200 some words") else { assert false; return }
+    assert kind == 70u8 && at == 1200 && text == "some words"
+    let .Some((_, _, none)) = heard("P 0 ") else { assert false; return }
+    assert none == ""
+    assert heard("X") is .None && heard("edit") is .None
+}
+
+test "the list skips a transcript's link and first time" {
+    assert words_of("[Audio, Dec 30](audio/a.aac)\n\n[0:00] hello there") == " hello there"
+    assert words_of("plain [Audio") == "plain [Audio" && words_of("[Audio, x](y)") == ""
+}

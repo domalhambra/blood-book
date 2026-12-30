@@ -1,9 +1,14 @@
 #!/bin/zsh
-# Builds build/Notebook.app and signs it for this Mac only.
+# Builds build/Notebook.app (or the path you give) and signs it for this Mac.
 set -e
 cd "$(dirname "$0")"
-app=build/Notebook.app
-mkdir -p $app/Contents/MacOS
+app=${1:-build/Notebook.app}
+engine=${WHISPER_BLOOD:-$HOME/Developer/whisper.blood}   # needs the `listen` command
+models="$HOME/Library/Application Support/Notebook/models"
+mkdir -p $app/Contents/MacOS $app/Contents/Resources "$models"
+[ -f "$models/ggml-base.en.bin" ] || cp -c "$engine/models/ggml-base.en.bin" "$models/"
+rm -f $app/Contents/Resources/whisper_blood
+cp "$engine/whisper_blood" $app/Contents/Resources/
 "${BLOOD:-$HOME/.blood/bin/blood}" build notebook.main -o build/notebook
 rm -f $app/Contents/MacOS/Notebook
 cp build/notebook $app/Contents/MacOS/Notebook
@@ -17,8 +22,12 @@ cat > $app/Contents/Info.plist <<'P'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1</string>
 <key>LSMinimumSystemVersion</key><string>14.4</string>
+<key>NSMicrophoneUsageDescription</key><string>Notebook turns what you say into text on this Mac.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Notebook turns what your Mac is playing into text on this Mac.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Your notes are kept in Documents, in a folder called Notebook.</string>
 </dict></plist>
 P
-codesign -s - -f $app 2>/dev/null
+# The same certificate each time, so macOS remembers the permissions you gave.
+id=$(security find-identity -v -p codesigning | awk '/Apple Development/ { print $2; exit }')
+codesign -f -s "${id:--}" $app/Contents/Resources/whisper_blood $app 2>/dev/null
 echo "built $app"

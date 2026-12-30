@@ -1,0 +1,58 @@
+/// Small rules for transcripts: time marks, paragraphs, and the audio a note points to.
+namespace notebook
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `1:05`, or `1:02:05` past an hour.
+pub fn clock(seconds: u64) -> str {
+    let h = seconds / 3600
+    let m = seconds / 60 % 60
+    if h > 0 { "$h:${two(m)}:${two(seconds % 60)}" } else { "$m:${two(seconds % 60)}" }
+}
+
+/// Whether a phrase starting now opens a new paragraph: after half a minute at the end of a
+/// sentence, or after a minute regardless.
+pub fn opens_paragraph(age_ms: u64, last: str) -> bool {
+    let n = last.len()
+    let stop = n > 0 && (last.byte(n - 1) == 46u8 || last.byte(n - 1) == 63u8 || last.byte(n - 1) == 33u8)
+    age_ms >= 60000 || (age_ms >= 30000 && stop)
+}
+
+/// The last `[Audio, ...](file)` a note points to, as written in the note.
+pub fn audio_of(text: str) -> Option<str> {
+    let found: Option<str> = .None
+    for line in std.text.lines(text) {
+        if !line.starts_with("[Audio") || line.starts_with("[Audio]") { continue }
+        let open: u64 = 0
+        for i in 1u64..line.len() { if line.byte(i) == 40u8 && line.byte(i - 1) == 93u8 { open = i + 1 } }
+        if open == 0 { continue }
+        for i in open..line.len() { if line.byte(i) == 41u8 && i > open { found = .Some(line[open..i].clone()); break } }
+    }
+    found
+}
+
+/// Reads `F 1200 some words` from the speech engine: the kind, the start in ms, and the text.
+pub fn heard(line: str) -> Option<(u8, u64, str)> {
+    if line.len() < 3 || line.byte(1) != 32u8 { return .None }
+    let at: u64 = 0
+    let i: u64 = 2
+    while i < line.len() && line.byte(i) >= 48u8 && line.byte(i) <= 57u8 { at = at * 10 + (line.byte(i) - 48u8).to_u64(); i += 1 }
+    if i == 2 { return .None }
+    let text = if i + 1 < line.len() { line[i + 1..line.len()].clone() } else { "" }
+    .Some((line.byte(0), at, text))
+}
+
+/// The note's words for the list, without the audio link and time a transcript opens with.
+pub fn words_of(text: str) -> view str from { text } {
+    if !text.starts_with("[Audio") { return text }
+    let i: u64 = 0
+    let n = text.len()
+    while i < n && text.byte(i) != 10u8 { i += 1 }
+    while i < n && text.byte(i) == 10u8 { i += 1 }
+    if i < n && text.byte(i) == 91u8 {
+        let j = i
+        while j < n && text.byte(j) != 93u8 && text.byte(j) != 10u8 { j += 1 }
+        if j < n && text.byte(j) == 93u8 { i = j + 1 }
+    }
+    text[i..n]
+}

@@ -16,25 +16,53 @@ extern service Mac {
     fn folder(mut buf: [u8]) -> i64 = "nb_folder";
     fn trash(path: [u8]) -> i32 = "nb_trash";
     fn now() -> i64 = "nb_now";
+    fn stamp(form: u32, mut buf: [u8]) -> i64 = "nb_stamp";
+    fn wait(ms: u32) -> i32 = "nb_wait";
+    fn live_begin(at_cursor: u32) -> i32 = "nb_live_begin";
+    fn live_show() -> i32 = "nb_live_show";
+    fn live_end() -> i32 = "nb_live_end";
+    fn live_len() -> i64 = "nb_live_len";
+    fn live_get(mut buf: [u8]) -> i64 = "nb_live_get";
+    fn live_add(s: [u8]) -> i32 = "nb_live_add";
+    fn word_put(after: u64, id: u64, s: [u8]) -> i32 = "nb_word_put";
+    fn word_mark(after: u64, id: u64, s: [u8]) -> i32 = "nb_word_mark";
+    fn word_change(id: u64, s: [u8]) -> i32 = "nb_word_change";
+    fn word_drop(id: u64) -> i32 = "nb_word_drop";
+    fn word_text(id: u64, mut buf: [u8]) -> i64 = "nb_word_text";
+    fn word_settle(tail: u64) -> i32 = "nb_word_settle";
+    fn audio_gone(path: [u8]) -> i32 = "nb_audio_gone";
+    fn rec_start(from: u32, path: [u8]) -> i32 = "nb_rec_start";
+    fn rec_stop() -> i32 = "nb_rec_stop";
+    fn rec_seconds() -> i32 = "nb_rec_seconds";
+    fn rec_heard() -> i32 = "nb_rec_heard";
+    fn play(path: [u8], at: f32) -> i32 = "nb_play";
+    fn play_pause() -> i32 = "nb_play_pause";
+    fn play_stop() -> i32 = "nb_play_stop";
+    fn play_at() -> i32 = "nb_play_at";
+    fn play_on() -> i32 = "nb_play_on";
     fn probe(what: u32, s: [u8]) -> i32 = "nb_probe";
 }
 
 /// What the box at the top is doing.
-@derive(Copy, Eq) pub enum Mode { Find, Rename, Trash }
+@derive(Copy, Eq) pub enum Mode { Find, Rename, Trash, Audio }
 
-pub enum Msg { Wake, Tick, Save, Query(str), Enter, Escape, Up, Down, Pick(u64), Open(u64), Wheel(f32), Rename, Trash }
+/// How a recording is made. Speak is the microphone, Listen the Mac's sound, Call both.
+@derive(Copy, Eq) pub enum Kind { Speak, Listen, Call }
+
+pub enum Msg { Wake, Tick, Save, Box(ui.FieldChange), Query(str), Record(Kind), Stop, Play, DropAudio, Enter, Escape, Up, Down, Pick(u64), Open(u64), Wheel(f32), Rename, Trash }
 
 const ROW: f32 = 27.0
 const ROWS: u64 = 8
 const STRIP: f32 = 30.0
 const BOX: f32 = 52.0
+const BAR: f32 = 40.0
 
 pub struct State {
     dir: str
     notes: Vec<Note> = []
     hits: Vec<u64> = []
     query: str = ""
-    typed: str = ""
+    field: ui.TextField = ui.TextField {}
     mode: Mode = .Find
     /// Name of the open note, or empty.
     open: str = ""
@@ -48,7 +76,30 @@ pub struct State {
     fd: i32 = -1
     to_box: bool = true
     script: bool = false
+    voice: bool = false
+    calls: bool = false
+    /// Name of the note being written by voice, or empty.
+    rec: str = ""
+    kind: Kind = .Speak
+    sound: str = ""
+    recording: bool = false
+    live: Live = Live {}
+    phrase: Option<u64> = .None
+    opened: u64 = 0
+    said: str = ""
+    saved_at: i64 = 0
+    seconds: u64 = 0
+    /// The open note's audio file, and where playing has got to.
+    audio: str = ""
+    at: i32 = -1
+    playing: bool = false
     ticks: u64 = 0
+}
+
+/// Puts text in the box, selected so that typing replaces it.
+priv fn fill_box(mut s: State, text: str) {
+    s.field.set(text)
+    s.field.select_all()
 }
 
 priv fn at_open(s: State) -> Option<u64> {
@@ -69,7 +120,7 @@ priv fn turn_to(mut s: State, note: Option<u64>) needs { Mac } {
         .Some(n) => {
             if s.notes[n].name != s.open {
                 s.open = s.notes[n].name.clone()
-                let _ = Mac.set_text(s.notes[n].text, 1)
+                if s.open == s.rec { let _ = Mac.live_show() } else { let _ = Mac.set_text(s.notes[n].text, 1) }
             }
         }
         .None => {
@@ -77,10 +128,18 @@ priv fn turn_to(mut s: State, note: Option<u64>) needs { Mac } {
             let _ = Mac.set_text("", 0)
         }
     }
+    find_audio(mut s)
     if row_open(s) is .Some(r) {
         if r < s.first { s.first = r }
         if r >= s.first + ROWS { s.first = r + 1 - ROWS }
     }
+}
+
+/// Notes the open note's audio. The bar shows it.
+priv fn find_audio(mut s: State) needs { Mac } {
+    let was = s.audio.clone()
+    s.audio = if at_open(s) is .Some(n) && s.open != s.rec { audio_of(s.notes[n].text) ?? "" } else { "" }
+    if s.audio != was { let _ = Mac.play_stop() }
 }
 
 priv fn search(mut s: State) needs { Mac } {
@@ -98,7 +157,7 @@ priv fn reload(mut s: State) needs { Mac, std.sys.Fs } {
     s.first = first
     if s.open.len() > 0 {
         match at_open(s) {
-            .Some(n) => { if s.notes[n].text != old { let _ = Mac.set_text(s.notes[n].text, 1) } }
+            .Some(n) => { if s.notes[n].text != old && s.open != s.rec { let _ = Mac.set_text(s.notes[n].text, 1) } }
             .None => turn_to(mut s, .None)
         }
     }
@@ -121,6 +180,120 @@ priv fn keep(mut s: State) needs { Mac, std.sys.Fs } {
     s.notes[n].modified = s.now
     s.notes.sort_by(|a: Note, b: Note| -> std.Ordering { b.modified.cmp(a.modified) })
     s.hits = find(s.notes, s.query)
+    find_audio(mut s)
+}
+
+priv fn stamp(form: u32) -> str needs { Mac } {
+    let raw: [u8; 64] = [0; 64]
+    let n = Mac.stamp(form, mut raw)
+    if n <= 0 { return "now" }
+    std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "now" }
+}
+
+/// Saves the note being written by voice, whether or not it is on the page.
+priv fn keep_voice(mut s: State) needs { Mac, std.sys.Fs } {
+    if s.rec.len() == 0 { return }
+    let size = Mac.live_len()
+    if size < 0 { return }
+    let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+    if Mac.live_get(mut raw) != size { return }
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => { return } }
+    let ok = try { save(s.dir, s.rec, text)?; true } catch { _ => false }
+    if !ok { s.note = "Can't save “${s.rec}”. It is still in the app."; return }
+    s.saved_at = s.now
+    for note in mut s.notes { if note.name == s.rec { note.text = text.clone(); note.modified = s.now } }
+}
+
+priv fn record(mut s: State, kind: Kind) needs { Mac, std.sys.Fs } {
+    if s.rec.len() > 0 { return }
+    keep(mut s)
+    if s.open.len() == 0 {
+        let want = if s.query.trim().len() > 0 { s.query.clone() } else { "${if kind is .Speak { "Spoken" } else if kind is .Listen { "Heard" } else { "Call" }} ${stamp(1)}" }
+        let name = free_name(s.notes, want)
+        let ok = try { save(s.dir, name, "")?; true } catch { _ => false }
+        if !ok { s.note = "Can't start a note in ${s.dir}"; return }
+        s.open = name.clone()
+        reload(mut s)
+        let _ = Mac.set_text("", 1)
+    }
+    let sound = "audio/${stamp(0)}.aac"
+    let _ = Mac.live_begin(if kind is .Speak { 1 } else { 0 })
+    let got = Mac.rec_start(match kind { .Speak => 1u32, .Listen => 2u32, .Call => 3u32 }, "${s.dir}/$sound")
+    if got != 0 {
+        let _ = Mac.live_end()
+        s.note = match got { -2 => "The speech engine or its model is missing. Run build.sh again.", -3 => "The audio file could not be made", _ => "Still finishing the last recording" }
+        return
+    }
+    s.rec = s.open.clone()
+    s.kind = kind
+    s.sound = move sound
+    s.recording = true
+    s.live = Live {}
+    s.phrase = .None
+    s.said = ""
+    s.note = ""
+    s.seconds = 0
+    s.audio = ""
+    if !(kind is .Speak) {
+        let gap = if Mac.live_len() > 0 { "\n\n" } else { "" }
+        let _ = Mac.live_add("$gap[Audio, ${stamp(1)}](${s.sound})\n")
+    }
+    let _ = Mac.focus(1)
+}
+
+/// One line from the speech engine.
+priv fn hear_line(mut s: State, line: str) needs { Mac, std.sys.Fs } {
+    let .Some((kind, at, text)) = heard(line) else { return }
+    let last = kind == 70u8
+    if s.phrase != .Some(at) {
+        if text.len() == 0 { return }
+        s.phrase = .Some(at)
+        if !(s.kind is .Speak) && (s.said.len() == 0 || opens_paragraph(at - s.opened, s.said)) {
+            let id = s.live.next
+            s.live.next += 1
+            let _ = Mac.word_mark(s.live.tail, id, "${if s.said.len() == 0 { "\n" } else { "\n\n" }}[${clock(at / 1000)}] ")
+            s.live.tail = id
+            s.opened = at
+        }
+    }
+    let marks: Vec<Mark> = []
+    let raw: [u8; 1024] = [0; 1024]
+    for w in s.live.words {
+        let n = Mac.word_text(w.id, mut raw)
+        marks.push(if n == -1 { .Gone } else if n >= 0 && std.bytes.eq(raw[0..n.to_u64()], w.heard) { .Same } else { .Edited })
+    }
+    for step in s.live.hear(text, marks, last) {
+        let _ = match step {
+            .Put { after, id, text } => Mac.word_put(after, id, text)
+            .Change { id, text } => Mac.word_change(id, text)
+            .Drop { id } => Mac.word_drop(id)
+        }
+    }
+    if last {
+        if text.len() > 0 { s.said = text.clone() }
+        let _ = Mac.word_settle(s.live.tail)
+        // A paragraph break after a long stretch keeps the next mark on its own line.
+        keep_voice(mut s)
+    } else if s.now > s.saved_at + 2 { keep_voice(mut s) }
+}
+
+/// The engine has written its last words.
+priv fn finish(mut s: State) needs { Mac, std.sys.Fs } {
+    if s.rec.len() == 0 { return }
+    if s.recording { let _ = Mac.rec_stop(); s.recording = false; s.note = "The speech engine stopped. The audio is saved." }
+    if s.kind is .Speak { let _ = Mac.live_add("\n\n[Audio, ${stamp(1)}](${s.sound})\n") }
+    keep_voice(mut s)
+    let _ = Mac.live_end()
+    let was = s.rec.clone()
+    s.rec = ""
+    s.dirty = false
+    s.hits = find(s.notes, s.query)
+    if s.open == was { find_audio(mut s) }
+}
+
+priv fn hear_from(mut s: State, at: f32, file: str) needs { Mac } {
+    if file == s.sound && s.rec.len() > 0 { s.note = "You can play this after you stop"; return }
+    if Mac.play("${s.dir}/$file", at) == 0 { s.audio = file.clone(); s.note = "" } else { s.note = "The audio for this is missing" }
 }
 
 priv fn enter(mut s: State) needs { Mac, std.sys.Fs } {
@@ -138,15 +311,29 @@ priv fn enter(mut s: State) needs { Mac, std.sys.Fs } {
             let _ = Mac.focus(1)
         }
         .Rename => {
-            let to = clean_name(s.typed)
+            let to = clean_name(s.field.value)
             if to != s.open {
                 let ok = try { rename_note(s.dir, s.open, to)?; true } catch { _ => false }
                 if !ok { s.note = "There is already a note called “$to”"; return }
+                if s.rec == s.open { s.rec = to.clone() }
                 s.open = to.clone()
                 reload(mut s)
             }
             s.mode = .Find
+            let q = s.query.clone()
+            fill_box(mut s, q)
             s.note = ""
+            let _ = Mac.focus(1)
+        }
+        .Audio => {
+            let _ = Mac.play_stop()
+            if Mac.trash("${s.dir}/${s.audio}") == 0 {
+                let _ = Mac.audio_gone(s.audio)
+                s.dirty = true
+                keep(mut s)
+                s.note = "The audio is in the Trash. The text is still here."
+            } else { s.note = "Can't move the audio to the Trash" }
+            s.mode = .Find
             let _ = Mac.focus(1)
         }
         .Trash => {
@@ -177,12 +364,20 @@ priv fn step(mut s: State, down: bool) needs { Mac, std.sys.Fs } {
 }
 
 priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
+    if name.starts_with("P ") || name.starts_with("F ") { hear_line(mut s, name); return }
+    if name.starts_with("E ") { s.note = name[2..name.len()].clone(); return }
+    if name.starts_with("hear ") {
+        let parts = split(name)
+        if parts.len() == 3 { hear_from(mut s, (std.num.parse_u64(parts[1]) ?? 0).to_f32(), parts[2].clone()) }
+        return
+    }
     match name {
+        "X" => finish(mut s)
         "edit" => s.dirty = true
         "front" => { keep(mut s); reload(mut s) }
-        "find" => { keep(mut s); s.mode = .Find; s.to_box = true }
-        "rename" => if s.open.len() > 0 { keep(mut s); s.mode = .Rename; s.typed = s.open.clone(); s.to_box = true }
-        "trash" => if s.open.len() > 0 { keep(mut s); s.mode = .Trash; s.to_box = true }
+        "find" => { keep(mut s); s.mode = .Find; let q = s.query.clone(); fill_box(mut s, q); s.to_box = true }
+        "rename" => if s.open.len() > 0 { keep(mut s); s.mode = .Rename; let name = s.open.clone(); fill_box(mut s, name); s.to_box = true }
+        "trash" => if s.open.len() > 0 && s.open == s.rec { s.note = "Stop recording before you delete this note" } else if s.open.len() > 0 { keep(mut s); s.mode = .Trash; s.to_box = true }
         "next" => step(mut s, true)
         "back" => step(mut s, false)
         _ => {}
@@ -193,11 +388,12 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
     s.now = Mac.now()
     match move msg {
         .Wake => {
-            let raw: [u8; 64] = [0; 64]
+            let raw: [u8; 8192] = [0; 8192]
             let was = s.dirty
             while true {
                 let n = Mac.next_event(mut raw)
-                if n < 0 { break }
+                if n == -1 { break }
+                if n < 0 { continue }
                 let name = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "" }
                 mac_event(mut s, name)
             }
@@ -207,30 +403,47 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
             s.ticks += 1
             if !s.ready && Mac.attach() == 1 {
                 s.ready = true
-                let _ = Mac.layout(STRIP + BOX + ROW * ROWS.to_f32() + 1.0)
+                let _ = Mac.layout(STRIP + BOX + ROW * ROWS.to_f32() + 1.0 + BAR)
                 reload(mut s)
                 turn_to(mut s, .None)
             }
             let dark = Mac.dark() == 1
             if dark != s.dark || s.ticks == 1 { s.dark = dark; let _ = Mac.theme(if dark { 1 } else { 0 }) }
-            if s.script { play(mut s, mut cmds) }
+            s.at = Mac.play_at()
+            s.playing = Mac.play_on() == 1
+            if s.recording {
+                s.seconds = Mac.rec_seconds().to_u64()
+                if s.seconds > 5 && Mac.rec_heard() == 0 { s.note = "Only silence so far. Play something, or check Notebook in System Settings, Privacy & Security." }
+                else if s.note.starts_with("Only silence") { s.note = "" }
+            }
+            if s.voice { play_voice(mut s, mut cmds) } else if s.script { play(mut s, mut cmds) }
         }
         .Save => keep(mut s)
-        .Query(q) => {
-            if s.mode is .Find {
+        .Box(change) => {
+            let _ = s.field.apply_change(change)
+            let q = s.field.value.clone()
+            if s.mode is .Rename { s.note = "" }
+            if s.mode is .Find && q != s.query {
                 keep(mut s)
                 s.query = move q
                 s.note = ""
                 search(mut s)
                 let pick = best(s.notes, s.hits, s.query)
                 turn_to(mut s, pick)
-            } else if s.mode is .Rename { s.typed = move q; s.note = "" }
+            }
         }
+        .Query(_) => {}
+        .Record(kind) => record(mut s, kind)
+        .Stop => if s.recording { let _ = Mac.rec_stop(); s.recording = false }
+        .Play => if s.audio.len() > 0 { if s.at >= 0 { let _ = Mac.play_pause() } else { let f = s.audio.clone(); hear_from(mut s, 0.0, f) }; s.playing = Mac.play_on() == 1; s.at = Mac.play_at() }
+        .DropAudio => if s.audio.len() > 0 { keep(mut s); s.mode = .Audio; s.to_box = true }
         .Enter => enter(mut s)
         .Escape => {
             s.note = ""
             if s.mode is .Find { keep(mut s); s.query = ""; search(mut s); turn_to(mut s, .None) }
             s.mode = .Find
+            let q = s.query.clone()
+            fill_box(mut s, q)
             s.to_box = true
         }
         .Rename => mac_event(mut s, "rename")
@@ -273,8 +486,9 @@ priv fn draw(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) {
             let look = v.style(ui.Style { bg: .Some(t.surface), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), color: .Some(t.text), font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
             let spec = ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: look }
             match s.mode {
-                .Find => v.field("box", "Find or start a note", s.query, spec, { move q => Msg.Query(move q) })
-                .Rename => v.field("box", "New name", s.typed, spec, { move q => Msg.Query(move q) })
+                .Find => v.text_field("box", "Find or start a note", s.field, spec, { move c => Msg.Box(move c) })
+                .Rename => v.text_field("box", "New name", s.field, spec, { move c => Msg.Box(move c) })
+                .Audio => v.field("box", "Return deletes the audio and keeps the text. Esc keeps both.", "", spec, { move q => Msg.Query(move q) })
                 .Trash => v.field("box", "Return moves “${s.open}” to the Trash. Esc keeps it.", "", spec, { move q => Msg.Query(move q) })
             }
         }
@@ -290,7 +504,7 @@ priv fn draw(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) {
                     let name = v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
                     v.text_box("name", preview(s.notes[n].name, 48), .Hug, .Fixed { pt: 17.0 }, name)
                     let some = v.style(ui.Style { color: .Some(t.subtle), font: ui.Font.sized(13.0, ui.FACE_REGULAR), clip_children: true })
-                    v.text_box("some", preview(s.notes[n].text, 110), .Fill, .Fixed { pt: 17.0 }, some)
+                    v.text_box("some", preview(words_of(s.notes[n].text), 110), .Fill, .Fixed { pt: 17.0 }, some)
                     let age = v.style(ui.Style { color: .Some(t.subtle), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
                     v.text_box("age", when(s.notes[n].modified, s.now), .Fixed { pt: 36.0 }, .Fixed { pt: 17.0 }, age)
                 }
@@ -306,6 +520,28 @@ priv fn draw(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) {
         } })
         let rule = v.style(ui.Style { bg: .Some(t.border) })
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+        let bar = v.style(ui.Style { pad: ui.Insets.xy(12.0, 7.0) })
+        v.row("bar", ui.Box { h: .Fixed { pt: BAR }, gap: 4.0, align: .Center, style: bar }) { mut v =>
+            let key = v.style(ui.Style { color: .Some(t.muted), hover_bg: .Some(t.surface), radius: 6.0, pad: ui.Insets.xy(9.0, 4.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+            let red = v.style(ui.Style { color: .Some(t.accent), hover_bg: .Some(t.surface), radius: 6.0, pad: ui.Insets.xy(9.0, 4.0), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+            let info = v.style(ui.Style { color: .Some(t.subtle), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(6.0, 4.0) })
+            if s.recording {
+                v.button_styled("stop", "Stop", red, .Stop)
+                v.text("time", "${match s.kind { .Speak => "Speaking", .Listen => "Listening", .Call => "Recording the call" }} ${clock(s.seconds)}${if s.rec != s.open { " into “${s.rec}”" } else { "" }}", info)
+            } else if s.rec.len() > 0 {
+                v.text("time", "Writing the last words", info)
+            } else {
+                v.button_styled("speak", "Speak", key, .Record(.Speak))
+                v.button_styled("listen", "Listen", key, .Record(.Listen))
+                v.button_styled("call", "Call", key, .Record(.Call))
+            }
+            v.space()
+            if s.audio.len() > 0 {
+                v.button_styled("play", if s.playing { "Pause" } else { "Play" }, key, .Play)
+                if s.at >= 0 { v.text("at", clock(s.at.to_u64()), info) }
+                v.button_styled("drop", "Delete audio", key, .DropAudio)
+            }
+        }
         v.key(.Enter, ui.Mods {}, .Enter)
         v.key(.Escape, ui.Mods {}, .Escape)
         v.key(.Up, ui.Mods {}, .Up)
@@ -326,6 +562,33 @@ priv fn say(s: State, what: str) needs { Mac } {
     let _ = Mac.probe(3, "$what | query=${s.query} open=${s.open} hits=${s.hits.len()} | ${s.note}")
 }
 
+/// The voice self-test. NOTEBOOK_TEST_WAV stands in for the microphone and the Mac's sound.
+priv fn play_voice(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    match s.ticks {
+        8 => record(mut s, if s.calls { .Call } else { .Listen })
+        60 => say(s, "six seconds in")
+        61 => { let _ = Mac.probe(4, "fantasies>daydreams") }
+        90 => { say(s, "edited"); step(mut s, true); step(mut s, true) }
+        93 => say(s, "on another note")
+        130 => { let r = s.rec.clone(); for i in 0u64..s.notes.len() { if s.notes[i].name == r { turn_to(mut s, .Some(i)); break } } }
+        132 => say(s, "back on the live note")
+        260 => { say(s, "before stop"); let _ = Mac.rec_stop(); s.recording = false }
+        285 => say(s, "finished, audio=${s.audio} rec=${s.rec}")
+        286 => { let _ = Mac.probe(5, "[0:0") }
+        300 => say(s, "clicked the mark: at=${Mac.play_at()} on=${Mac.play_on()} | ${s.note}")
+        301 => { let _ = Mac.play_pause() }
+        302 => { s.mode = .Audio; s.to_box = true }
+        305 => { let _ = Mac.probe(1, "return") }
+        310 => say(s, "deleted the audio, audio=${s.audio}")
+        311 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Attention as a budget" { turn_to(mut s, .Some(i)); break } } }
+        312 => { let _ = Mac.focus(1); let _ = Mac.probe(6, "attention"); record(mut s, .Speak) }
+        380 => { let _ = Mac.rec_stop(); s.recording = false }
+        400 => say(s, "spoke in the middle, audio=${s.audio}")
+        404 => cmds.quit()
+        _ => {}
+    }
+}
+
 priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
     let at = s.ticks
     match at {
@@ -337,7 +600,9 @@ priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
         26 => say(s, "edited the page")
         27 => { let _ = Mac.probe(2, "l") }
         30 => say(s, "back to the box")
-        31 => { let _ = Mac.probe(1, "escape") }
+        31 => { let _ = Mac.probe(0, "x") }
+        32 => say(s, "typed over the old search")
+        33 => { let _ = Mac.probe(1, "escape") }
         34 => { let _ = Mac.probe(1, "down") }
         36 => { let _ = Mac.probe(1, "down") }
         39 => say(s, "two downs")
@@ -379,10 +644,26 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         let n = Mac.folder(mut raw)
         if n <= 0 { return 1u8 }
         let dir = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => { return 1u8 } }
-        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, dark: Mac.dark() == 1 }
+        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, calls: std.os.args().len() > 2, dark: Mac.dark() == 1 }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) {}
+        s.now = Mac.now()
+        if s.recording { let _ = Mac.rec_stop(); s.recording = false }
+        // Give the engine a moment to write the last words.
+        let raw: [u8; 8192] = [0; 8192]
+        for _i in 0u64..30 {
+            if s.rec.len() == 0 { break }
+            let _ = Mac.wait(100)
+            while true {
+                let n = Mac.next_event(mut raw)
+                if n == -1 { break }
+                if n < 0 { continue }
+                let name = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "" }
+                mac_event(mut s, name)
+            }
+        }
+        finish(mut s)
         keep(mut s)
         0u8
     }

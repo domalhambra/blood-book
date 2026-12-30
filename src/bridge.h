@@ -17,3 +17,23 @@ int64_t nb_folder(uint8_t *buf, size_t len);           // where notes live
 int32_t nb_trash(const uint8_t *path, size_t n);       // moves a file to the Trash
 int64_t nb_now(void);                                  // seconds since 1970
 int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n); // scripted input for the self-test
+int64_t nb_stamp(uint32_t form, uint8_t *buf, size_t len);  // now: 0 for a file name, 1 for reading
+int32_t nb_wait(uint32_t ms);                          // lets events arrive
+// The note being written by voice keeps its own text, even while another note is on the page.
+int32_t nb_live_begin(uint32_t at_cursor);             // takes the page as the live note
+int32_t nb_live_show(void);                            // puts the live note back on the page
+int32_t nb_live_end(void);
+int64_t nb_live_len(void);
+int64_t nb_live_get(uint8_t *buf, size_t len);
+int32_t nb_live_add(const uint8_t *s, size_t n);       // adds text at the very end
+int32_t nb_word_put(uint64_t after, uint64_t id, const uint8_t *s, size_t n);
+int32_t nb_word_mark(uint64_t after, uint64_t id, const uint8_t *s, size_t n); // text as given, already settled
+int32_t nb_word_change(uint64_t id, const uint8_t *s, size_t n);
+int32_t nb_word_drop(uint64_t id);
+int64_t nb_word_text(uint64_t id, uint8_t *buf, size_t len);
+int32_t nb_word_settle(uint64_t tail);
+int32_t nb_audio_gone(const uint8_t *path, size_t n);  // swaps a note's audio link for a plain line
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+void nb_post(NSString *name);                          // main thread only
+#endif
