@@ -1,3 +1,365 @@
-/// The window. Search, list and page.
+/// The window: one box to find or start a note, the matching notes under it, and the page below.
 namespace notebook
-pub fn main() -> u8 { 0u8 }
+
+extern service Mac {
+    fn wake_fd() -> i32 = "nb_wake_fd";
+    fn next_event(mut buf: [u8]) -> i64 = "nb_next_event";
+    fn attach() -> i32 = "nb_attach";
+    fn layout(top: f32) -> i32 = "nb_layout";
+    fn set_text(s: [u8], editable: u32) -> i32 = "nb_set_text";
+    fn text_len() -> i64 = "nb_text_len";
+    fn get_text(mut buf: [u8]) -> i64 = "nb_get_text";
+    fn marks(s: [u8]) -> i32 = "nb_marks";
+    fn focus(page: u32) -> i32 = "nb_focus";
+    fn dark() -> i32 = "nb_dark";
+    fn theme(dark: u32) -> i32 = "nb_theme";
+    fn folder(mut buf: [u8]) -> i64 = "nb_folder";
+    fn trash(path: [u8]) -> i32 = "nb_trash";
+    fn now() -> i64 = "nb_now";
+    fn probe(what: u32, s: [u8]) -> i32 = "nb_probe";
+}
+
+/// What the box at the top is doing.
+@derive(Copy, Eq) pub enum Mode { Find, Rename, Trash }
+
+pub enum Msg { Wake, Tick, Save, Query(str), Enter, Escape, Up, Down, Pick(u64), Open(u64), Wheel(f32) }
+
+const ROW: f32 = 27.0
+const ROWS: u64 = 8
+const STRIP: f32 = 30.0
+const BOX: f32 = 52.0
+
+pub struct State {
+    dir: str
+    notes: Vec<Note> = []
+    hits: Vec<u64> = []
+    query: str = ""
+    typed: str = ""
+    mode: Mode = .Find
+    /// Name of the open note, or empty.
+    open: str = ""
+    first: u64 = 0
+    slide: f32 = 0.0
+    dirty: bool = false
+    ready: bool = false
+    dark: bool = false
+    now: i64 = 0
+    note: str = ""
+    fd: i32 = -1
+    to_box: bool = true
+    script: bool = false
+    ticks: u64 = 0
+}
+
+priv fn at_open(s: State) -> Option<u64> {
+    for i in 0u64..s.notes.len() { if s.notes[i].name == s.open { return .Some(i) } }
+    .None
+}
+
+/// Where the open note is among the matches.
+priv fn row_open(s: State) -> Option<u64> {
+    let .Some(n) = at_open(s) else { return .None }
+    for i in 0u64..s.hits.len() { if s.hits[i] == n { return .Some(i) } }
+    .None
+}
+
+/// Puts a note on the page, or clears it.
+priv fn turn_to(mut s: State, note: Option<u64>) needs { Mac } {
+    match note {
+        .Some(n) => {
+            if s.notes[n].name != s.open {
+                s.open = s.notes[n].name.clone()
+                let _ = Mac.set_text(s.notes[n].text, 1)
+            }
+        }
+        .None => {
+            s.open = ""
+            let _ = Mac.set_text("", 0)
+        }
+    }
+    if row_open(s) is .Some(r) {
+        if r < s.first { s.first = r }
+        if r >= s.first + ROWS { s.first = r + 1 - ROWS }
+    }
+}
+
+priv fn search(mut s: State) needs { Mac } {
+    s.hits = find(s.notes, s.query)
+    s.first = 0
+    let _ = Mac.marks(s.query)
+}
+
+/// Reads the folder again, keeping the open note open.
+priv fn reload(mut s: State) needs { Mac, std.sys.Fs } {
+    let old = if at_open(s) is .Some(n) { s.notes[n].text.clone() } else { "" }
+    s.notes = try { load(s.dir)? } catch { _ => { s.note = "Can't read ${s.dir}"; return } }
+    let first = s.first
+    search(mut s)
+    s.first = first
+    if s.open.len() > 0 {
+        match at_open(s) {
+            .Some(n) => { if s.notes[n].text != old { let _ = Mac.set_text(s.notes[n].text, 1) } }
+            .None => turn_to(mut s, .None)
+        }
+    }
+}
+
+/// Writes the page to its file.
+priv fn keep(mut s: State) needs { Mac, std.sys.Fs } {
+    if !s.dirty { return }
+    let .Some(n) = at_open(s) else { s.dirty = false; return }
+    let size = Mac.text_len()
+    if size < 0 { return }
+    let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+    if Mac.get_text(mut raw) != size { return }
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => { s.note = "This page could not be saved"; return } }
+    let ok = try { save(s.dir, s.open, text)?; true } catch { _ => false }
+    if !ok { s.note = "Can't save “${s.open}”. It is still on the page."; return }
+    s.dirty = false
+    s.note = ""
+    s.notes[n].text = text.clone()
+    s.notes[n].modified = s.now
+    s.hits = find(s.notes, s.query)
+}
+
+priv fn enter(mut s: State) needs { Mac, std.sys.Fs } {
+    match s.mode {
+        .Find => {
+            if s.open.len() == 0 {
+                if clean_name(s.query) == "Untitled" && s.query.len() == 0 { return }
+                let name = free_name(s.notes, s.query)
+                let ok = try { save(s.dir, name, "")?; true } catch { _ => false }
+                if !ok { s.note = "Can't start a note in ${s.dir}"; return }
+                s.open = name.clone()
+                reload(mut s)
+                let _ = Mac.set_text("", 1)
+            }
+            let _ = Mac.focus(1)
+        }
+        .Rename => {
+            let to = clean_name(s.typed)
+            if to != s.open {
+                let ok = try { rename_note(s.dir, s.open, to)?; true } catch { _ => false }
+                if !ok { s.note = "There is already a note called “$to”"; return }
+                s.open = to.clone()
+                reload(mut s)
+            }
+            s.mode = .Find
+            s.note = ""
+            let _ = Mac.focus(1)
+        }
+        .Trash => {
+            let row = row_open(s) ?? 0
+            if Mac.trash("${s.dir}/${s.open}.md") == 0 {
+                s.note = "“${s.open}” is in the Trash"
+                s.dirty = false
+                s.open = ""
+                reload(mut s)
+                let next = if s.hits.len() == 0 { Option<u64>.None } else { Option<u64>.Some(s.hits[if row < s.hits.len() { row } else { s.hits.len() - 1 }]) }
+                turn_to(mut s, next)
+            } else { s.note = "Can't move “${s.open}” to the Trash" }
+            s.mode = .Find
+            s.to_box = true
+        }
+    }
+}
+
+priv fn step(mut s: State, down: bool) needs { Mac, std.sys.Fs } {
+    if s.hits.len() == 0 { return }
+    keep(mut s)
+    let to: u64 = match row_open(s) {
+        .Some(r) => if down { if r + 1 < s.hits.len() { r + 1 } else { r } } else if r > 0 { r - 1 } else { 0 }
+        .None => 0
+    }
+    let n = s.hits[to]
+    turn_to(mut s, .Some(n))
+}
+
+priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
+    match name {
+        "edit" => s.dirty = true
+        "front" => { keep(mut s); reload(mut s) }
+        "find" => { keep(mut s); s.mode = .Find; s.to_box = true }
+        "rename" => if s.open.len() > 0 { keep(mut s); s.mode = .Rename; s.typed = s.open.clone(); s.to_box = true }
+        "trash" => if s.open.len() > 0 { keep(mut s); s.mode = .Trash; s.to_box = true }
+        "next" => step(mut s, true)
+        "back" => step(mut s, false)
+        _ => {}
+    }
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    s.now = Mac.now()
+    match move msg {
+        .Wake => {
+            let raw: [u8; 64] = [0; 64]
+            let was = s.dirty
+            while true {
+                let n = Mac.next_event(mut raw)
+                if n < 0 { break }
+                let name = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "" }
+                mac_event(mut s, name)
+            }
+            if s.dirty && !was { cmds.after(std.time.millis(500), .Save) }
+        }
+        .Tick => {
+            s.ticks += 1
+            if !s.ready && Mac.attach() == 1 {
+                s.ready = true
+                let _ = Mac.layout(STRIP + BOX + ROW * ROWS.to_f32() + 1.0)
+                reload(mut s)
+                turn_to(mut s, .None)
+            }
+            let dark = Mac.dark() == 1
+            if dark != s.dark || s.ticks == 1 { s.dark = dark; let _ = Mac.theme(if dark { 1 } else { 0 }) }
+            if s.script { play(mut s, mut cmds) }
+        }
+        .Save => keep(mut s)
+        .Query(q) => {
+            if s.mode is .Find {
+                keep(mut s)
+                s.query = move q
+                s.note = ""
+                search(mut s)
+                let pick = best(s.notes, s.hits, s.query)
+                turn_to(mut s, pick)
+            } else if s.mode is .Rename { s.typed = move q; s.note = "" }
+        }
+        .Enter => enter(mut s)
+        .Escape => {
+            s.note = ""
+            if s.mode is .Find { keep(mut s); s.query = ""; search(mut s); turn_to(mut s, .None) }
+            s.mode = .Find
+            s.to_box = true
+        }
+        .Up => step(mut s, false)
+        .Down => step(mut s, true)
+        .Pick(n) => { keep(mut s); s.mode = .Find; if n < s.notes.len() { turn_to(mut s, .Some(n)) } }
+        .Open(n) => { if n < s.notes.len() { turn_to(mut s, .Some(n)); let _ = Mac.focus(1) } }
+        .Wheel(dy) => {
+            s.slide += dy
+            while s.slide >= ROW { s.slide -= ROW; if s.first + ROWS < s.hits.len() { s.first += 1 } }
+            while s.slide <= 0.0 - ROW { s.slide += ROW; if s.first > 0 { s.first -= 1 } }
+        }
+    }
+    if s.to_box && s.ready {
+        s.to_box = false
+        let _ = Mac.focus(0)
+        cmds.focus(ui.key("root").child("top").child("box"))
+    }
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "Notebook", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: 760.0, h: 720.0 }, min: .Some(ui.app.Size { w: 420.0, h: 420.0 }) }
+        theme: if s.dark { .Dark } else { .Light }
+    })
+    sh.fd(s.fd, .Wake)
+    sh.every("tick", std.time.millis(if s.ready && !s.script { 1000 } else { 100 }), .Tick)
+}
+
+priv fn draw(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) {
+    let t = if s.dark { ui.Theme.dark() } else { ui.Theme.light() }
+    let accent = if s.dark { ui.Color.from_rgb(0x2b4a78u32, 1.0) } else { ui.Color.from_rgb(0xd6e4fbu32, 1.0) }
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        let strip = v.style(ui.Style { color: .Some(t.subtle), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(80.0, 8.0) })
+        v.text_box("strip", if s.note.len() > 0 { s.note } else { "${s.hits.len()} of ${s.notes.len()} notes" }, .Fill, .Fixed { pt: STRIP }, strip)
+        let top = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
+        v.row("top", ui.Box { h: .Fixed { pt: BOX }, style: top }) { mut v =>
+            let look = v.style(ui.Style { bg: .Some(t.surface), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), color: .Some(t.text), font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
+            let spec = ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: look }
+            match s.mode {
+                .Find => v.field("box", "Find or start a note", s.query, spec, { move q => Msg.Query(move q) })
+                .Rename => v.field("box", "New name", s.typed, spec, { move q => Msg.Query(move q) })
+                .Trash => v.field("box", "Return moves “${s.open}” to the Trash. Esc keeps it.", "", spec, { move q => Msg.Query(move q) })
+            }
+        }
+        v.col("list", ui.Box { h: .Fixed { pt: ROW * ROWS.to_f32() } }) { mut v =>
+            let open = row_open(s) ?? std.u64.MAX
+            let last = if s.first + ROWS < s.hits.len() { s.first + ROWS } else { s.hits.len() }
+            for i in s.first..last {
+                let n = s.hits[i]
+                let on = i == open
+                let row = v.style(ui.Style { bg: if on { .Some(accent) } else { .None }, hover_bg: if on { .Some(accent) } else { .Some(t.surface) }, pad: ui.Insets.xy(20.0, 5.0), clip_children: true })
+                v.row_ix(i, ui.Box { h: .Fixed { pt: ROW }, gap: 10.0, style: row }) { mut v =>
+                    v.on_click(.Open(n))
+                    let name = v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+                    v.text_box("name", preview(s.notes[n].name, 48), .Hug, .Fixed { pt: 17.0 }, name)
+                    let some = v.style(ui.Style { color: .Some(t.subtle), font: ui.Font.sized(13.0, ui.FACE_REGULAR), clip_children: true })
+                    v.text_box("some", preview(s.notes[n].text, 110), .Fill, .Fixed { pt: 17.0 }, some)
+                    let age = v.style(ui.Style { color: .Some(t.subtle), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+                    v.text_box("age", when(s.notes[n].modified, s.now), .Fixed { pt: 36.0 }, .Fixed { pt: 17.0 }, age)
+                }
+            }
+            if s.hits.len() == 0 {
+                let none = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(20.0, 6.0) })
+                v.text("none", if s.query.len() > 0 { "Nothing found. Press Return to start “${s.query}”." } else { "No notes yet. Type a title and press Return." }, none)
+            }
+        }
+        v.on_input({ move e => match e.kind {
+            .Wheel { dy, .. } => .Send(Msg.Wheel(dy))
+            _ => .Pass
+        } })
+        let rule = v.style(ui.Style { bg: .Some(t.border) })
+        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+        v.key(.Enter, ui.Mods {}, .Enter)
+        v.key(.Escape, ui.Mods {}, .Escape)
+        v.key(.Up, ui.Mods {}, .Up)
+        v.key(.Down, ui.Mods {}, .Down)
+    }
+}
+
+/// The self-test: types into the real window and prints what is on the page. Uses NOTEBOOK_DIR only.
+priv fn say(s: State, what: str) needs { Mac } {
+    let _ = Mac.probe(3, "$what | query=${s.query} open=${s.open} hits=${s.hits.len()} | ${s.note}")
+}
+
+priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
+    let at = s.ticks
+    match at {
+        8 => say(s, "start")
+        10 => { let _ = Mac.probe(0, "win") }
+        14 => say(s, "typed win")
+        15 => { let _ = Mac.probe(1, "return") }
+        18 => { let _ = Mac.probe(0, " Extra words.") }
+        26 => say(s, "edited the page")
+        27 => { let _ = Mac.probe(2, "l") }
+        30 => say(s, "back to the box")
+        31 => { let _ = Mac.probe(1, "escape") }
+        34 => { let _ = Mac.probe(1, "down") }
+        36 => { let _ = Mac.probe(1, "down") }
+        39 => say(s, "two downs")
+        40 => { let _ = Mac.probe(1, "escape") }
+        42 => { let _ = Mac.probe(0, "Brand new idea") }
+        47 => say(s, "no match")
+        48 => { let _ = Mac.probe(1, "return") }
+        51 => { let _ = Mac.probe(0, "first line") }
+        59 => say(s, "new note")
+        60 => { let _ = Mac.probe(2, "r") }
+        63 => { let _ = Mac.probe(0, " two") }
+        66 => { let _ = Mac.probe(1, "return") }
+        70 => say(s, "renamed")
+        71 => { let _ = Mac.probe(2, "\x7f") }
+        74 => say(s, "asked to trash")
+        75 => { let _ = Mac.probe(1, "escape") }
+        79 => say(s, "kept it")
+        84 => cmds.quit()
+        _ => {}
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    provide { ui.WindowHost, Mac } {
+        let raw: [u8; 1024] = [0; 1024]
+        let n = Mac.folder(mut raw)
+        if n <= 0 { return 1u8 }
+        let dir = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => { return 1u8 } }
+        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, dark: Mac.dark() == 1 }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) {}
+        keep(mut s)
+        0u8
+    }
+}
