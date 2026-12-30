@@ -28,6 +28,9 @@ cat > $app/Contents/Info.plist <<'P'
 </dict></plist>
 P
 # The same certificate each time, so macOS remembers the permissions you gave.
-id=$(security find-identity -v -p codesigning | awk '/Apple Development/ { print $2; exit }')
-codesign -f -s "${id:--}" $app/Contents/Resources/whisper_blood $app 2>/dev/null
+for id in $(security find-identity -v -p codesigning | awk '/Apple Development/ { print $2 }') -; do
+  codesign -f -s $id $app/Contents/Resources/whisper_blood $app 2>/dev/null || continue
+  codesign --verify --deep $app 2>/dev/null && break
+done
+[ "$id" = - ] && echo "no working certificate: macOS will ask for permissions again after each build"
 echo "built $app"
