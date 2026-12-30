@@ -1,0 +1,18 @@
+Package {
+    name: "notebook"
+    src: "."
+    entry: "notebook.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["nb_*"]
+        macos: Link {
+            c_sources: ["src/bridge.m"]
+            include_dirs: ["src"]
+            c_flags: ["-std=gnu23", "-fobjc-arc", "-O2", "-Wall", "-Wextra"]
+            frameworks: ["AppKit"]
+        }
+    }
+}

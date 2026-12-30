@@ -1,0 +1,3 @@
+/// The window. Search, list and page.
+namespace notebook
+pub fn main() -> u8 { 0u8 }
