@@ -155,3 +155,23 @@ test "a correction that skips most of the phrase is ignored" {
     correct(mut l, mut page, 0, "So, uh...")?
     assert page_text(page) == "that is why I always have neg up"
 }
+
+test "an edited word is not added back after a run of different readings" {
+    let readings = ["want fantasies because I know what", "to just want to see because I know what", "to the swan fantasies because I know what", "to the point of the", "to just want fantasies, because I know what", "fantasies because I know what it", "to the smart fantasies because I know"]
+    for a in readings {
+        for b in readings {
+            for c in readings {
+                let l = Live {}
+                let page: Vec<(u64, str)> = []
+                hear(mut l, mut page, "want fantasies because I know", false)?
+                edit(mut page, "fantasies", "daydreams")
+                hear(mut l, mut page, a, false)?
+                hear(mut l, mut page, b, false)?
+                finish_phrase(mut l, mut page, 0, c)?
+                correct(mut l, mut page, 0, "to the point where you just want fantasies, because I know what")?
+                let text = page_text(page)
+                assert text.contains("daydreams") && !text.contains("fantasies")
+            }
+        }
+    }
+}

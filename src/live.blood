@@ -98,7 +98,9 @@ pub fn Live.hear(mut l: Live, text: str, marks: Vec<Mark>, last: bool) -> Vec<St
             if k < common {
                 let w = new[c + k].clone()
                 if !touched && w != l.words[i].heard { steps.push(.Change { id, text: w.clone() }) }
-                kept.push(Word { id, heard: w })
+                // Near an edit the page stays as it is, so what was heard there must too. Otherwise the
+                // edited word no longer matches the next reading, and its old version is added beside it.
+                kept.push(Word { id, heard: if touched { l.words[i].heard.clone() } else { w } })
                 if marks[i] != .Gone { anchor = id }
             } else if touched {
                 kept.push(Word { id, heard: l.words[i].heard.clone() })
