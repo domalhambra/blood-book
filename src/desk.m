@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #import "bridge.h"
+#import "dictate.h"
 
 static NSString *str(const uint8_t *s, size_t n) { return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @""; }
 static int64_t give(NSString *t, uint8_t *buf, size_t len) {
@@ -27,7 +28,7 @@ static uint32_t g_tray_state = UINT32_MAX;
 static int32_t g_tray_kind = -1;
 static NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *g_len_cache;
 
-@interface DeskTarget : NSObject
+@interface DeskTarget : NSObject <NSMenuDelegate>
 @end
 @implementation DeskTarget
 - (void)post:(NSMenuItem *)item {
@@ -40,6 +41,49 @@ static NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *g_len_cache;
     if (!w) return;
     if (w.miniaturized) [w deminiaturize:nil];
     [w makeKeyAndOrderFront:nil];
+}
+- (void)dictKey:(NSMenuItem *)item {
+    uint32_t k = (uint32_t)item.tag;
+    nb_dict_pref_set(0, k);
+    nb_key(k);
+}
+- (void)dictToggle:(NSMenuItem *)item {
+    uint32_t what = (uint32_t)item.tag;
+    nb_dict_pref_set(what, nb_dict_pref(what) ? 0 : 1);
+}
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    if (![menu.title isEqualToString:@"Dictation"]) return;
+    [menu removeAllItems];
+    int32_t key = nb_dict_pref(0);
+    struct { uint32_t k; NSString *title; } keys[3] = {
+        { 1, @"Hold \u2325 Space" },
+        { 2, @"Hold \u2303\u2325 Space" },
+        { 0, @"Off" },
+    };
+    for (int i = 0; i < 3; i++) {
+        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:keys[i].title action:@selector(dictKey:) keyEquivalent:@""];
+        it.target = self;
+        it.tag = (NSInteger)keys[i].k;
+        it.state = (key == (int32_t)keys[i].k) ? NSControlStateValueOn : NSControlStateValueOff;
+        [menu addItem:it];
+    }
+    if (key == 1 && nb_key_shared() == 1) {
+        NSMenuItem *warn = [[NSMenuItem alloc] initWithTitle:@"Handy is open and uses \u2325 Space too" action:nil keyEquivalent:@""];
+        warn.enabled = NO;
+        [menu addItem:warn];
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *tidy = [[NSMenuItem alloc] initWithTitle:@"Tidy up what I say" action:@selector(dictToggle:) keyEquivalent:@""];
+    tidy.target = self;
+    tidy.tag = 1;
+    tidy.state = nb_dict_pref(1) ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:tidy];
+
+    NSMenuItem *copy = [[NSMenuItem alloc] initWithTitle:@"Keep a copy in today\u2019s note" action:@selector(dictToggle:) keyEquivalent:@""];
+    copy.target = self;
+    copy.tag = 2;
+    copy.state = nb_dict_pref(2) ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:copy];
 }
 @end
 
@@ -165,6 +209,16 @@ int32_t nb_menu_more(float x, float y, uint32_t audio) {
     return 0;
 }
 
+static NSMenuItem *dictation_submenu_item(void) {
+    NSMenu *sub = [[NSMenu alloc] initWithTitle:@"Dictation"];
+    sub.autoenablesItems = NO;
+    sub.delegate = target();
+    [target() menuNeedsUpdate:sub];
+    NSMenuItem *root = [[NSMenuItem alloc] initWithTitle:@"Dictation" action:nil keyEquivalent:@""];
+    root.submenu = sub;
+    return root;
+}
+
 NSMenu *nb_build_menu_tray(uint32_t state) {
     NSMenu *m = [[NSMenu alloc] initWithTitle:@"Notebook"];
     NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"Open Notebook" action:@selector(openNotebook:) keyEquivalent:@""];
@@ -175,6 +229,8 @@ NSMenu *nb_build_menu_tray(uint32_t state) {
         [m addItem:menu_item(go, @"tray-toggle", nil, 0)];
         [m addItem:open];
         [m addItem:[NSMenuItem separatorItem]];
+        [m addItem:dictation_submenu_item()];
+        [m addItem:[NSMenuItem separatorItem]];
         [m addItem:menu_item(@"Quit Notebook", @"quit", nil, 0)];
     } else {
         [m addItem:menu_item(@"Stop", @"tray-toggle", nil, 0)];
@@ -182,6 +238,8 @@ NSMenu *nb_build_menu_tray(uint32_t state) {
         [m addItem:[NSMenuItem separatorItem]];
         [m addItem:open];
         [m addItem:menu_item(state == 2 ? @"Show the floating box" : @"Hide the floating box", @"tray-box", nil, 0)];
+        [m addItem:[NSMenuItem separatorItem]];
+        [m addItem:dictation_submenu_item()];
         [m addItem:[NSMenuItem separatorItem]];
         [m addItem:menu_item(@"Quit Notebook", @"quit", nil, 0)];
     }

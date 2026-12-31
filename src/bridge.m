@@ -1615,8 +1615,34 @@ int32_t nb_focus(uint32_t page) {
 int64_t nb_stamp(uint32_t form, uint8_t *buf, size_t len) {
     NSDateFormatter *f = [NSDateFormatter new];
     f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    f.dateFormat = form ? @"MMM d 'at' h.mm a" : @"yyyy-MM-dd-HHmmss";
+    f.dateFormat = form == 2 ? @"MMM d" : form ? @"MMM d 'at' h.mm a" : @"yyyy-MM-dd-HHmmss";
     return give([f stringFromDate:NSDate.date], buf, len);
+}
+
+int32_t nb_page_append(const uint8_t *s, size_t n) {
+    if (!g_page) return -1;
+    NSString *add = take(s, n);
+    if (!add.length) return 0;
+    NSRange sel = g_page.selectedRange;
+    NSPoint scroll = g_page.enclosingScrollView ? g_page.enclosingScrollView.contentView.bounds.origin : NSZeroPoint;
+    NSRange at = NSMakeRange(g_page.string.length, 0);
+    if ([g_page shouldChangeTextInRange:at replacementString:add]) {
+        [g_page.textStorage replaceCharactersInRange:at withAttributedString:[[NSAttributedString alloc] initWithString:add attributes:base_style()]];
+        [g_page didChangeText];
+    }
+    style_page();
+    show_marks();
+    if (NSMaxRange(sel) <= g_page.string.length) g_page.selectedRange = sel;
+    if (g_page.enclosingScrollView) [g_page.enclosingScrollView.contentView scrollToPoint:scroll];
+    return 0;
+}
+
+int32_t nb_front(void) {
+    [NSApp activate];
+    if (!g_win) return -1;
+    if (g_win.miniaturized) [g_win deminiaturize:nil];
+    [g_win makeKeyAndOrderFront:nil];
+    return 0;
 }
 
 int32_t nb_wait(uint32_t ms) {
@@ -1869,6 +1895,11 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
         [NSApp postEvent:[NSEvent mouseEventWithType:ty location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:bw.windowNumber context:nil eventNumber:0 clickCount:1 pressure:(ty == NSEventTypeLeftMouseUp ? 0 : 1)] atStart:NO];
     } else if (what == 18) { // press a line of the ... menu or the menu bar's, by its title; with none, list them
         nb_probe_menu(t.UTF8String);
+    } else if (what == 19) { // set NOTEBOOK_TEST_TARGET for dictate self-test
+        if (t.length) setenv("NOTEBOOK_TEST_TARGET", t.UTF8String, 1);
+        else unsetenv("NOTEBOOK_TEST_TARGET");
+    } else if (what == 20) { // post a synthetic event name directly into the event queue
+        nb_post(t);
     } else if (what == 17) { // the same on the main window
         NSArray *q = [t componentsSeparatedByString:@" "], *p = [q[1] componentsSeparatedByString:@","];
         bool down = [q[0] isEqual:@"down"], move = [q[0] isEqual:@"move"];
