@@ -91,3 +91,20 @@ test "pack_lines wraps settled and live text as one paragraph and keeps newest t
     assert lines2[0].settled == "Window light"
     assert lines2[0].live == " helps here"
 }
+
+test "dictation capsule sizes and long app names" {
+    assert dict_box_width(.Held) == 500.0
+    assert dict_box_height(.Held) == 104.0
+    assert dict_box_width(.Reading) == 500.0
+    assert dict_box_width(.Kept) == 404.0
+    assert dict_box_height(.Kept) == 48.0
+    assert dict_box_width(.Ask) == 440.0
+    assert dict_box_height(.Ask) == 64.0
+    assert dict_typed_label("") == "Typed"
+    assert dict_box_width(.Typed { app: "" }) == 180.0
+    assert dict_typed_label("Mail") == "Typed into Mail"
+    assert dict_box_width(.Typed { app: "Mail" }) >= 244.0
+    let long = dict_typed_label("Super Long Café Application Name ☕️ Extra")
+    assert long.ends_with("…")
+    assert dict_box_width(.Typed { app: "Super Long Café Application Name ☕️ Extra" }) > 244.0
+}

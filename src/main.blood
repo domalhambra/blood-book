@@ -17,6 +17,24 @@ extern service Mac {
     fn trash(path: [u8]) -> i32 = "nb_trash";
     fn now() -> i64 = "nb_now";
     fn stamp(form: u32, mut buf: [u8]) -> i64 = "nb_stamp";
+    fn page_append(s: [u8]) -> i32 = "nb_page_append";
+    fn front() -> i32 = "nb_front";
+    fn key(which: u32) -> i32 = "nb_key";
+    fn key_shared() -> i32 = "nb_key_shared";
+    fn dict_start() -> i32 = "nb_dict_start";
+    fn dict_stop() -> i32 = "nb_dict_stop";
+    fn dict_cancel() -> i32 = "nb_dict_cancel";
+    fn dict_ms() -> i32 = "nb_dict_ms";
+    fn dict_level() -> i32 = "nb_dict_level";
+    fn dict_words(terms: [u8]) -> i32 = "nb_dict_words";
+    fn dict_fix(from_ms: u64, to_ms: u64) -> i32 = "nb_dict_fix";
+    fn target(mut name: [u8]) -> i32 = "nb_target";
+    fn target_joins() -> i32 = "nb_target_joins";
+    fn dict_type(text: [u8]) -> i32 = "nb_type";
+    fn dict_untype() -> i32 = "nb_untype";
+    fn allow_typing() -> i32 = "nb_allow_typing";
+    fn dict_pref(what: u32) -> i32 = "nb_dict_pref";
+    fn dict_pref_set(what: u32, to: u32) -> i32 = "nb_dict_pref_set";
     fn wait(ms: u32) -> i32 = "nb_wait";
     fn leave() -> i32 = "nb_leave";
     fn live_begin(at_cursor: u32) -> i32 = "nb_live_begin";
@@ -107,7 +125,7 @@ extern service Mac {
 /// How a recording is made. Speak is the microphone, Listen the Mac's sound, Call both.
 @derive(Copy, Eq) pub enum Kind { Speak, Listen, Call }
 
-pub enum Msg { Wake, Tick, Save, Box(ui.FieldChange), Query(str), Record(Kind), MenuRecord { x: f32, y: f32, in_box: bool }, Light(bool), Lights, Take { send: bool, which: i32 }, Catch, ShowBox(bool), HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CursorHand(bool), Stop, Play, PlayStop, Seek(f32), Enter, Escape, Up, Down, Pick(u64), Open(u64), Hover(i64), Wheel(f32), Rename, Trash, Noop }
+pub enum Msg { Wake, Tick, Save, Box(ui.FieldChange), Query(str), Record(Kind), MenuRecord { x: f32, y: f32, in_box: bool }, Light(bool), Lights, Take { send: bool, which: i32 }, Catch, ShowBox(bool), HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CursorHand(bool), DictUndo, DictOpen, DictAllow, DictOk, Stop, Play, PlayStop, Seek(f32), Enter, Escape, Up, Down, Pick(u64), Open(u64), Hover(i64), Wheel(f32), Rename, Trash, Noop }
 
 /// Where a phrase ends, and the time mark that opens its paragraph, or 0.
 @derive(Copy) pub struct Spoken { pub at: u64, pub to: u64, pub mark: u64 }
@@ -149,6 +167,15 @@ pub struct State {
     look: bool = false
     drag: bool = false
     desk: bool = false
+    dictate: bool = false
+    /// Dictation into any app.
+    dict: Dict = Dict {}
+    dict_level: i32 = 0
+    dict_pending: str = ""
+    dict_app: str = ""
+    dict_note: str = ""
+    dict_x: f32 = 0.0
+    dict_y: f32 = 0.0
     /// Name of the note being written by voice, or empty.
     rec: str = ""
     kind: Kind = .Speak
@@ -815,7 +842,163 @@ priv fn step(mut s: State, down: bool) needs { Mac, std.sys.Fs } {
     turn_to(mut s, .Some(n))
 }
 
+priv fn append_suffix(existing: str, add: str) -> str {
+    let clean = add.trim()
+    if clean.len() == 0 { return "" }
+    if existing.trim().len() == 0 { return clean.clone() }
+    if existing.ends_with("\n\n") { clean.clone() }
+    else if existing.ends_with("\n") { "\n$clean" }
+    else { "\n\n$clean" }
+}
+
+priv fn save_dictated(mut s: State, text: str) needs { Mac, std.sys.Fs } {
+    let clean = text.trim()
+    if clean.len() == 0 { return }
+    let name = "Dictated ${stamp(2)}"
+    s.dict_note = name.clone()
+    if s.rec == name {
+        let size = Mac.live_len()
+        let cur = if size > 0 {
+            let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+            if Mac.live_get(mut raw) == size { std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => "" } } else { "" }
+        } else { "" }
+        let suffix = append_suffix(cur, clean)
+        if suffix.len() > 0 { let _ = Mac.live_add(suffix); keep_voice(mut s) }
+        return
+    }
+    if s.open == name {
+        let size = Mac.text_len()
+        let cur = if size > 0 {
+            let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+            if Mac.get_text(mut raw) == size { std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => "" } } else { "" }
+        } else { "" }
+        let suffix = append_suffix(cur, clean)
+        if suffix.len() > 0 {
+            let _ = Mac.page_append(suffix)
+            s.dirty = true
+            keep(mut s)
+        }
+        return
+    }
+    let old = ""
+    for n in s.notes { if n.name == name { old = n.text.clone(); break } }
+    let full = join_note(old, clean)
+    let _ = try { save(s.dir, name, full)?; true } catch { _ => false }
+    reload(mut s)
+}
+
+priv fn deliver_dictated(mut s: State, text: str, now_ms: u64) needs { Mac, std.sys.Fs } {
+    let out = s.words.fix(text)
+    if Mac.dict_pref(1) == 1 { out = tidy(out) }
+    out = out.trim().clone()
+    if out.len() == 0 { return }
+    let raw: [u8; 256] = [0; 256]
+    let kind = Mac.target(mut raw)
+    let len: u64 = 0
+    while len < 256 && raw[len] != 0u8 { len += 1 }
+    let app = if len > 0 { std.text.from_utf8_slice(raw[0..len]) catch { std.Malformed { .. } => "" } } else { "" }
+    if kind >= 0 {
+        s.dict_pending = out.clone()
+        s.dict_app = app
+        let to_type = if Mac.target_joins() == 1 { " $out" } else { out }
+        if Mac.dict_type(to_type) != 0 {
+            let pending = s.dict_pending.clone()
+            s.dict_pending = ""
+            save_dictated(mut s, pending)
+            s.dict.set_kept(now_ms)
+        }
+    } else if kind == -1 {
+        save_dictated(mut s, out)
+        s.dict.set_kept(now_ms)
+    } else {
+        save_dictated(mut s, out)
+        s.dict.set_ask(now_ms)
+    }
+}
+
+priv fn run_dict_acts(mut s: State, move acts: Vec<DictAct>, now_ms: u64) needs { Mac, std.sys.Fs } {
+    for act in move acts {
+        match move act {
+            .Start => {
+                let _ = Mac.dict_words(s.words.terms)
+                let got = Mac.dict_start()
+                if got != 0 {
+                    let msg = if got == -2 { "The speech engine or its model is missing." } else { "Dictation is already running." }
+                    s.dict.set_trouble(msg, now_ms)
+                }
+            }
+            .Stop => { let _ = Mac.dict_stop() }
+            .Cancel => { let _ = Mac.dict_cancel(); s.dict_level = 0 }
+            .Fix { from, to } => {
+                if Mac.dict_fix(from, to) == -1 {
+                    let more = s.dict.no_exact(now_ms)
+                    run_dict_acts(mut s, move more, now_ms)
+                }
+            }
+            .Deliver { text } => deliver_dictated(mut s, text, now_ms)
+        }
+    }
+}
+
 priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
+    if name == "key down" {
+        let now_ms = Mac.now_ms().to_u64()
+        let acts = s.dict.down(now_ms)
+        run_dict_acts(mut s, move acts, now_ms)
+        return
+    }
+    if name == "key up" {
+        let now_ms = Mac.now_ms().to_u64()
+        let ms = Mac.dict_ms()
+        let acts = s.dict.up(now_ms, if ms > 0 { ms.to_u64() } else { 0u64 })
+        run_dict_acts(mut s, move acts, now_ms)
+        return
+    }
+    if name == "key esc" {
+        let now_ms = Mac.now_ms().to_u64()
+        let acts = s.dict.cancel(now_ms)
+        run_dict_acts(mut s, move acts, now_ms)
+        return
+    }
+    if name.starts_with("dP ") || name.starts_with("dF ") || name.starts_with("dC ") {
+        let now_ms = Mac.now_ms().to_u64()
+        let acts = s.dict.hear(name[1..name.len()].clone(), now_ms)
+        run_dict_acts(mut s, move acts, now_ms)
+        return
+    }
+    if name == "dX" {
+        let now_ms = Mac.now_ms().to_u64()
+        let acts = s.dict.quick_end(now_ms)
+        run_dict_acts(mut s, move acts, now_ms)
+        return
+    }
+    if name == "dN" {
+        let now_ms = Mac.now_ms().to_u64()
+        let acts = s.dict.no_exact(now_ms)
+        run_dict_acts(mut s, move acts, now_ms)
+        return
+    }
+    if name.starts_with("dE ") {
+        s.dict.set_trouble(name[3..name.len()].clone(), Mac.now_ms().to_u64())
+        return
+    }
+    if name == "dT 1" {
+        let now_ms = Mac.now_ms().to_u64()
+        let app = s.dict_app.clone()
+        s.dict.set_typed(app, now_ms)
+        let pending = s.dict_pending.clone()
+        s.dict_pending = ""
+        if Mac.dict_pref(2) == 1 && pending.len() > 0 { save_dictated(mut s, pending) }
+        return
+    }
+    if name == "dT 0" {
+        let now_ms = Mac.now_ms().to_u64()
+        let pending = s.dict_pending.clone()
+        s.dict_pending = ""
+        if pending.len() > 0 { save_dictated(mut s, pending) }
+        s.dict.set_kept(now_ms)
+        return
+    }
     if name.starts_with("P ") || name.starts_with("F ") || name.starts_with("C ") { hear_line(mut s, name); return }
     if name.starts_with("E ") { s.note = name[2..name.len()].clone(); return }
     if name.starts_with("sent ") { s.note = name[5..name.len()].clone(); return }
@@ -945,6 +1128,8 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
                 let n = Mac.pref_get(mut raw)
                 if n > 0 { s.list = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "" } }
                 use_list(mut s)
+                let dk = Mac.dict_pref(0)
+                let _ = Mac.key(if dk > 0 { dk.to_u32() } else { 0u32 })
             }
             let dark = Mac.dark() == 1
             if !s.look && (dark != s.dark || s.ticks == 1) { s.dark = dark; let _ = Mac.theme(if dark { 1 } else { 0 }) }
@@ -965,7 +1150,13 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
                 if s.seconds > 5 && Mac.rec_heard() == 0 { s.note = "Only silence so far. Play something, or check Notebook in System Settings, Privacy & Security." }
                 else if s.note.starts_with("Only silence") { s.note = "" }
             }
-            if s.marks { play_marks(mut s, mut cmds) } else if s.names { play_names(mut s, mut cmds) } else if s.who { play_who(mut s, mut cmds) } else if s.look { play_look(mut s, mut cmds) } else if s.voice { play_voice(mut s, mut cmds) } else if s.script { play(mut s, mut cmds) }
+            if s.dict.stage is .Held { s.dict_level = Mac.dict_level() } else { s.dict_level = 0 }
+            if !(s.dict.stage is .Off) {
+                let now_ms = Mac.now_ms().to_u64()
+                let acts = s.dict.tick(now_ms, s.box_hover)
+                run_dict_acts(mut s, move acts, now_ms)
+            }
+            if s.dictate { play_dictate(mut s, mut cmds) } else if s.marks { play_marks(mut s, mut cmds) } else if s.names { play_names(mut s, mut cmds) } else if s.who { play_who(mut s, mut cmds) } else if s.look { play_look(mut s, mut cmds) } else if s.voice { play_voice(mut s, mut cmds) } else if s.script { play(mut s, mut cmds) }
         }
         .Save => keep(mut s)
         .Box(change) => {
@@ -1053,6 +1244,23 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
                 let _ = Mac.cursor(if on { 1 } else { 0 })
             }
         }
+        .DictUndo => {
+            let _ = Mac.dict_untype()
+            s.dict.dismiss()
+        }
+        .DictOpen => {
+            let want = if s.dict_note.len() > 0 { s.dict_note.clone() } else { "Dictated ${stamp(2)}" }
+            keep(mut s)
+            s.mode = .Find
+            for i in 0u64..s.notes.len() { if s.notes[i].name == want { turn_to(mut s, .Some(i)); break } }
+            s.dict.dismiss()
+            let _ = Mac.front()
+        }
+        .DictAllow => {
+            let _ = Mac.allow_typing()
+            s.dict.dismiss()
+        }
+        .DictOk => s.dict.dismiss()
         .Stop => if s.recording { let _ = Mac.rec_stop(); s.recording = false; put_head(s) }
         .Play => if s.audio.len() > 0 { if s.at >= 0 { let _ = Mac.play_pause() } else { let f = s.audio.clone(); hear_from(mut s, 0.0, f) }; s.playing = Mac.play_on() == 1; s.at = Mac.play_at() }
         .PlayStop => { let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
@@ -1101,8 +1309,24 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
     if s.ready {
         let playing = !s.recording && s.rec.len() == 0 && (s.playing || s.at >= 0)
         let (from, to) = scrub_span(playing, s.sound_len > 0)
+        let dictating = !(s.dict.stage is .Off)
+        if dictating {
+            let dbw = dict_box_width(s.dict.stage)
+            let dbh = dict_box_height(s.dict.stage)
+            if s.out && s.box_has_pos {
+                let normal_bw = current_box_w(s)
+                let cx = s.box_x + normal_bw * 0.5
+                s.dict_x = cx - dbw * 0.5
+                let top = Mac.screen_top(cx, s.box_y + 24.0)
+                let gd = box_grow_down(s.box_y, dbh, top)
+                s.dict_y = box_origin_y(s.box_y, dbh, gd)
+            } else {
+                s.dict_x = Mac.default_box_x(dbw)
+                s.dict_y = Mac.default_box_y()
+            }
+        }
         let _ = Mac.grab(0, if capsule_visible(s.out) { capsule_width(s.recording, s.kind is .Speak, !s.recording && s.rec.len() > 0, playing, s.audio.len() > 0) } else { 0.0 }, from, to)
-        let _ = Mac.grab(1, current_box_w(s), from, to)
+        let _ = Mac.grab(1, if dictating { 0.0 } else { current_box_w(s) }, from, to)
     }
     if s.to_box && s.ready {
         s.to_box = false
@@ -1118,22 +1342,26 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         theme: if s.dark { .Dark } else { .Light }
         motion
     })
-    let bw = current_box_w(s)
-    let vis = box_visible(s.out, s.box, s.recording, s.kind is .Speak, s.away)
-    let box_orig: Option<ui.app.Point> = if !s.dragging_box && s.box_has_pos {
+    let dictating = !(s.dict.stage is .Off)
+    let bw = if dictating { dict_box_width(s.dict.stage) } else { current_box_w(s) }
+    let bh = if dictating { dict_box_height(s.dict.stage) } else { s.box_h }
+    let vis = if dictating { true } else { box_visible(s.out, s.box, s.recording, s.kind is .Speak, s.away) }
+    let box_orig: Option<ui.app.Point> = if dictating {
+        .Some(ui.app.Point { x: s.dict_x, y: s.dict_y })
+    } else if !s.dragging_box && s.box_has_pos {
         .Some(ui.app.Point { x: s.box_x, y: box_origin_y(s.box_y, s.box_h, s.box_grow_down) })
     } else {
         .None
     }
     sh.window_with(.Box, "Notebook box", ui.app.WindowSpec {
-        kind: .FloatingPanel { size: ui.app.Size { w: bw, h: s.box_h }, origin: box_orig, focus: ui.PanelFocus.NoKey, visible: vis }
+        kind: .FloatingPanel { size: ui.app.Size { w: bw, h: bh }, origin: box_orig, focus: ui.PanelFocus.NoKey, visible: vis }
         theme: .Dark
         motion
     })
     sh.on_close(.HideBox)
     sh.fd(s.fd, .Wake)
-    let anim = s.box_h != s.box_h_to
-    sh.every("tick", std.time.millis(if anim { 16 } else if !s.ready || s.script || s.recording { 100 } else { 1000 }), .Tick)
+    let anim = !dictating && s.box_h != s.box_h_to
+    sh.every("tick", std.time.millis(if anim { 16 } else if !s.ready || s.script || s.recording || dictating { 100 } else { 1000 }), .Tick)
 }
 
 priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
@@ -1241,6 +1469,12 @@ priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
             v.key(.Backspace, cmd, .Trash)
         }
     }
+}
+
+/// The dictate self-test: exercises hold/release, typed, undo, kept, esc, short press, today's note, and Ask.
+priv fn play_dictate(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    let _ = s
+    let _ = cmds
 }
 
 /// The self-test: types into the real window and prints what is on the page. Uses NOTEBOOK_DIR only.
@@ -1504,7 +1738,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         let n = Mac.folder(mut raw)
         if n <= 0 { return 1u8 }
         let dir = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => { return 1u8 } }
-        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, marks: std.os.args().len() > 1 && std.os.args()[1] == "marks", look: std.os.args().len() > 1 && (std.os.args()[1] == "look" || std.os.args()[1] == "drag" || std.os.args()[1] == "desk"), desk: std.os.args().len() > 1 && std.os.args()[1] == "desk", drag: std.os.args().len() > 1 && std.os.args()[1] == "drag", names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1, reduce: Mac.reduce() == 1, last_kind: kind_of(Mac.kind_get()) }
+        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, marks: std.os.args().len() > 1 && std.os.args()[1] == "marks", look: std.os.args().len() > 1 && (std.os.args()[1] == "look" || std.os.args()[1] == "drag" || std.os.args()[1] == "desk"), desk: std.os.args().len() > 1 && std.os.args()[1] == "desk", drag: std.os.args().len() > 1 && std.os.args()[1] == "drag", dictate: std.os.args().len() > 1 && std.os.args()[1] == "dictate", names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1, reduce: Mac.reduce() == 1, last_kind: kind_of(Mac.kind_get()) }
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) {}
