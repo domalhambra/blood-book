@@ -40,8 +40,6 @@ int32_t nb_play_on(void);
 // Starts the accurate corrector model for note recording; posts "C <ms> text" and "N" on exit.
 int32_t nb_fix_start(void);
 
-// Returns 1 when the note corrector process is running.
-int32_t nb_fix_on(void);
 
 // Sends the comma-separated word-list hint to the running note corrector.
 int32_t nb_fix_words(const uint8_t *terms, size_t n);

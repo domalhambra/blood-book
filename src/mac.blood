@@ -17,6 +17,8 @@ extern service Mac {
     fn marks(s: [u8]) -> i32 = "nb_marks";
     fn focus(page: u32) -> i32 = "nb_focus";
     fn front() -> i32 = "nb_front";
+    /// Puts the page window away without ending it.
+    fn hide_page() -> i32 = "nb_hide_page";
     fn head(title: [u8], meta: [u8], hint: [u8]) -> i32 = "nb_head";
     fn dark() -> i32 = "nb_dark";
     fn theme(dark: u32) -> i32 = "nb_theme";

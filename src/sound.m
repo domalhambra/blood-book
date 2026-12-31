@@ -161,7 +161,6 @@ int32_t nb_fix_start(void) {
     return [g_fixer start] ? 0 : -1;
 }
 
-int32_t nb_fix_on(void) { return g_fixer.running ? 1 : 0; }
 
 int32_t nb_fix_words(const uint8_t *terms, size_t n) {
     if (!g_fixer.running) return -1;

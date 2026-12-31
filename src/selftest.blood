@@ -15,6 +15,7 @@ pub enum SelfTest {
     Desk
     Dictate
     Names
+    Quit
 }
 
 /// Parses command-line arguments into the active self-test mode.
@@ -25,6 +26,7 @@ pub fn parse_selftest(args: Vec<str>) -> SelfTest {
     if sub == "dictate" { return .Dictate }
     if sub == "marks" { return .Marks }
     if sub == "names" { return .Names }
+    if sub == "quit" { return .Quit }
     let call = args.len() > 2 && args[2] == "call"
     if args.len() > 3 { return .Who { call } }
     if sub == "look" { return .Look }
@@ -47,6 +49,19 @@ pub fn run_selftest(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.F
         .Look | .Drag | .Desk => play_look(mut s, mut cmds)
         .Dictate => play_dictate(mut s, mut cmds)
         .Names => play_names(mut s, mut cmds)
+        .Quit => play_quit(s)
+    }
+}
+
+/// Closes the page, brings it back, and quits with it closed. The app must then end by itself.
+priv fn play_quit(s: State) needs { Mac } {
+    match s.ticks {
+        8 => { let _ = Mac.probe("say", "OPEN page=${Mac.page_open()}"); let _ = Mac.probe("close", "") }
+        12 => { let _ = Mac.probe("say", "CLOSED page=${Mac.page_open()}"); let _ = Mac.probe("dock", "") }
+        16 => { let _ = Mac.probe("say", "BACK page=${Mac.page_open()}"); let _ = Mac.probe("close", "") }
+        20 => { let _ = Mac.probe("say", "QUITTING page=${Mac.page_open()}"); let _ = Mac.probe("terminate", "") }
+        40 => { let _ = Mac.probe("say", "STILL HERE"); let _ = Mac.leave() }
+        _ => {}
     }
 }
 

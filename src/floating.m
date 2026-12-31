@@ -133,7 +133,6 @@ float nb_page_h(void) { NSWindow *w = nb_main_window(); return w ? (float)w.fram
 
 float nb_box_x(void) { NSWindow *w = nb_box_window(); return w ? (float)w.frame.origin.x : 0.0f; }
 float nb_box_y(void) { NSWindow *w = nb_box_window(); return w ? (float)w.frame.origin.y : 0.0f; }
-int32_t nb_box_win_id(void) { NSWindow *w = nb_box_window(); return w ? (int32_t)w.windowNumber : 0; }
 
 int32_t nb_on_screen(float x, float y, float w, float h) {
     NSRect r = NSMakeRect(x, y, MAX(1.0f, w), MAX(1.0f, h));

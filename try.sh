@@ -4,6 +4,7 @@
 #   ./try.sh drag             the capsule dragged out and put back
 #   ./try.sh desk             the menus, the bar of a recording, hovering
 #   ./try.sh dictate          hold-to-dictate states, undo, kept, esc, short press, Ask
+#   ./try.sh quit             closing the window, bringing it back, and quitting
 #   ./try.sh names|marks      the naming and highlight self-tests
 # It borrows the speech helpers from an app built before (BLOODBOOK_APP).
 set -e

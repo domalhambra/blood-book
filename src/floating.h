@@ -28,8 +28,6 @@ float nb_box_x(void);
 // Returns the floating box window's frame origin Y in screen coordinates.
 float nb_box_y(void);
 
-// Returns the floating box window's Cocoa window number, or 0 when absent.
-int32_t nb_box_win_id(void);
 
 // Returns 1 if the given screen rectangle intersects any display's visible frame.
 int32_t nb_on_screen(float x, float y, float w, float h);

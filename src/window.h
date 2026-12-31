@@ -24,3 +24,5 @@ int32_t nb_front(void);
 
 // Returns 1 while another application is in front of BloodBook.
 int32_t nb_away(void);
+// Puts the page window away. The app goes on, and the Dock or the menu bar brings the window back.
+int32_t nb_hide_page(void);

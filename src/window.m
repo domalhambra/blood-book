@@ -1,6 +1,7 @@
 // Main window attachment, layout, focus, theme, activation, and keyboard shortcuts.
 // Leaves text editing to page.m and floating-box dragging to floating.m.
 #import <AppKit/AppKit.h>
+#include <objc/runtime.h>
 #import "desk.h"
 #import "events.h"
 #import "internal.h"
@@ -69,6 +70,27 @@ static NSEvent *handle_shortcut(NSEvent *e) {
     return nil;
 }
 
+// Blood turns "quit the app" into "close each window". The floating box answers a close by hiding, so the app
+// would go on with nothing on screen. These replace what Blood's app delegate does for Command-Q, for Quit in
+// the Dock, and for a click on the Dock icon. macOS waits for no answer: the app saves, then ends itself.
+static void take_over_quitting(void) {
+    Class delegate = [NSApp.delegate class];
+    Method quit = class_getInstanceMethod(delegate, NSSelectorFromString(@"cmdQuit:"));
+    if (quit) method_setImplementation(quit, imp_implementationWithBlock(^(id app, id sender) { (void)app; (void)sender; nb_post(@"quit"); }));
+    Method terminate = class_getInstanceMethod(delegate, @selector(applicationShouldTerminate:));
+    if (terminate) method_setImplementation(terminate, imp_implementationWithBlock(^NSApplicationTerminateReply(id app, id sender) {
+        (void)app; (void)sender;
+        nb_post(@"quit");
+        return NSTerminateCancel;
+    }));
+    Method reopen = class_getInstanceMethod(delegate, @selector(applicationShouldHandleReopen:hasVisibleWindows:));
+    if (reopen) method_setImplementation(reopen, imp_implementationWithBlock(^BOOL(id app, id sender, BOOL visible) {
+        (void)app; (void)sender; (void)visible;
+        nb_front();
+        return NO;
+    }));
+}
+
 int32_t nb_attach(void) {
     if (nb_page_view()) return 1;
     NSWindow *win = nb_main_window();
@@ -84,6 +106,7 @@ int32_t nb_attach(void) {
                                                     usingBlock:^(NSNotification *n) { (void)n; nb_post(@"moved"); }];
     }
     nb_watch_drags();
+    take_over_quitting();
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         return handle_shortcut(e);
     }];
@@ -145,6 +168,11 @@ int32_t nb_front(void) {
     if (!win) return -1;
     if (win.miniaturized) [win deminiaturize:nil];
     [win makeKeyAndOrderFront:nil];
+    return 0;
+}
+
+int32_t nb_hide_page(void) {
+    [nb_main_window() orderOut:nil];
     return 0;
 }
 

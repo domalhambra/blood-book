@@ -197,6 +197,12 @@ int32_t nb_probe(const uint8_t *what, size_t n, const uint8_t *arg, size_t m) {
         fprintf(stderr, "%s\n", val.UTF8String);
     } else if ([cmd isEqualToString:@"menu"]) {
         nb_probe_menu(val.UTF8String);
+    } else if ([cmd isEqualToString:@"close"]) { // the red button
+        [nb_main_window() performClose:nil];
+    } else if ([cmd isEqualToString:@"dock"]) { // a click on the Dock icon
+        [NSApp.delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
+    } else if ([cmd isEqualToString:@"terminate"]) { // Quit in the Dock
+        [NSApp terminate:nil];
     } else if ([cmd isEqualToString:@"dictate-into"]) {
         if (val.length) setenv(NBEnvTestTarget.UTF8String, val.UTF8String, 1);
         else unsetenv(NBEnvTestTarget.UTF8String);
