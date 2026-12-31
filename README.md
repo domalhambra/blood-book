@@ -1,7 +1,7 @@
 # blood-book
 
 A Mac notebook that finds or starts a note from one box, and writes down what you say or what your Mac plays. It labels who is speaking, and you click a name to change it.
-You highlight what matters, copy it as a quote, or send it to Notion. The recording controls sit in one small capsule, which you can drag out of the window so that it floats over other apps and shows the words as they come. The app itself is called Notebook.
+You highlight what matters, copy it as a quote, or send it to Notion. The recording controls sit in one small capsule, which you can drag out of the window so that it floats over other apps and shows the words as they come. You can also hold Option-Space in any app to dictate straight to the cursor, with a copy kept in today's note when there is nowhere to type. The app itself is called Notebook.
 
 It is a personal experiment, for English, on one Mac. The window and the logic are in [Blood](https://github.com/anomalyco/blood) 0.0.22. Objective-C handles Apple's text editor and sound, Swift says who is speaking, and Python runs the larger speech model. Sound is turned into text on the Mac.
 

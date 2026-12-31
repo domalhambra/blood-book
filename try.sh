@@ -3,6 +3,7 @@
 #   ./try.sh look             pictures of each state: build/try/<state>.png
 #   ./try.sh drag             the capsule dragged out and put back
 #   ./try.sh desk             the menus, the bar of a recording, hovering
+#   ./try.sh dictate          hold-to-dictate states, undo, kept, esc, short press, Ask
 #   ./try.sh names|marks      the naming and highlight self-tests
 # It borrows the speech helpers from an app built before (NOTEBOOK_APP).
 set -e
@@ -29,7 +30,16 @@ for t, b, a in L:
     p = os.path.join(d, t + ".md"); open(p, "w").write(b); os.utime(p, (time.time() - a,) * 2)
 P
 /usr/bin/afconvert -f adts -d aac /System/Library/Sounds/Submarine.aiff $notes/audio/2026-12-30-171300-listen.aac 2>/dev/null || true
-NOTEBOOK_DIR=$notes $app/Contents/MacOS/Notebook selftest $1 2> $log &
+wav=""
+if [ "$1" = "dictate" ]; then
+  if [ -n "$DICTATE_WAV" ]; then
+    wav="$DICTATE_WAV"
+  else
+    wav="$PWD/build/try/dictate.wav"
+    say -o "$wav" --data-format=LEI16@16000 "Can we see the barn before four? The north light goes flat after that, and I want to look at the big doors with the neg up."
+  fi
+fi
+env NOTEBOOK_DIR=$notes ${wav:+NOTEBOOK_TEST_WAV=$wav} $app/Contents/MacOS/Notebook selftest $1 2> $log &
 p=$!; seen=0
 while kill -0 $p 2>/dev/null; do
   n=$(grep -c SHOT $log || true)

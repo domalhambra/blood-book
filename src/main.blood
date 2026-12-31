@@ -1473,8 +1473,57 @@ priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
 
 /// The dictate self-test: exercises hold/release, typed, undo, kept, esc, short press, today's note, and Ask.
 priv fn play_dictate(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
-    let _ = s
-    let _ = cmds
+    match s.ticks {
+        8 => { let _ = Mac.probe(19, "1 Mail"); let _ = Mac.probe(20, "key down") }
+        40 => {
+            let _ = Mac.probe(16, "HELD stage=${s.dict.stage is .Held} settled=${s.dict.settled_words()} | live=${s.dict.live_words()}")
+            let _ = Mac.probe(15, "SHOT dict_held")
+        }
+        49 => { let _ = Mac.probe(20, "key up") }
+        80 => {
+            let app = match s.dict.stage { .Typed { app } => app.clone(), _ => "" }
+            let _ = Mac.probe(16, "TYPED stage=${s.dict.stage is .Typed { .. }} app=$app")
+            let _ = Mac.probe(15, "SHOT dict_typed")
+        }
+        88 => {
+            let _ = Mac.dict_untype()
+            s.dict.dismiss()
+            let _ = Mac.probe(16, "UNDO off=${s.dict.stage is .Off}")
+        }
+        92 => { let _ = Mac.probe(19, "-1 Preview"); let _ = Mac.probe(20, "key down") }
+        115 => { let _ = Mac.probe(20, "key up") }
+        147 => {
+            let _ = Mac.probe(16, "KEPT stage=${s.dict.stage is .Kept}")
+            let _ = Mac.probe(15, "SHOT dict_kept")
+        }
+        160 => { let _ = Mac.probe(20, "key down") }
+        166 => { let _ = Mac.probe(20, "key esc") }
+        168 => { let _ = Mac.probe(16, "ESC off=${s.dict.stage is .Off}") }
+        170 => { let _ = Mac.probe(20, "key down") }
+        171 => { let _ = Mac.probe(20, "key up") }
+        173 => { let _ = Mac.probe(16, "SHORT off=${s.dict.stage is .Off}") }
+        175 => {
+            let today = "Dictated ${stamp(2)}"
+            let body = ""
+            for n in s.notes { if n.name == today { body = n.text.clone(); break } }
+            let flat = ""
+            for line in std.text.lines(body) {
+                if flat.len() > 0 { flat.push("⏎") }
+                flat.push(line)
+            }
+            let _ = Mac.probe(16, "TODAY name=$today body=$flat")
+        }
+        177 => {
+            let _ = Mac.probe(19, "-2 Mail")
+            deliver_dictated(mut s, "Can we see the barn before four?", Mac.now_ms().to_u64())
+        }
+        179 => {
+            let _ = Mac.probe(16, "ASK stage=${s.dict.stage is .Ask}")
+            let _ = Mac.probe(15, "SHOT dict_ask")
+        }
+        191 => { s.dict.dismiss(); cmds.quit() }
+        _ => {}
+    }
 }
 
 /// The self-test: types into the real window and prints what is on the page. Uses NOTEBOOK_DIR only.
