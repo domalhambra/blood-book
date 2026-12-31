@@ -9,7 +9,7 @@ Package {
     ffi: Ffi {
         symbols: ["nb_*"]
         macos: Link {
-            c_sources: ["src/bridge.m", "src/sound.m", "src/notion.m"]
+            c_sources: ["src/bridge.m", "src/sound.m", "src/notion.m", "src/desk.m"]
             include_dirs: ["src"]
             c_flags: ["-std=gnu23", "-fobjc-arc", "-O2", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "AVFoundation", "AudioToolbox", "CoreAudio", "Security"]

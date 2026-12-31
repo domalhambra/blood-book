@@ -578,6 +578,11 @@ int32_t nb_lights_show(void) {
     return 0;
 }
 
+int32_t nb_head(const uint8_t *title, size_t n, const uint8_t *meta, size_t m, const uint8_t *hint, size_t h) { (void)title; (void)n; (void)meta; (void)m; (void)hint; (void)h; return 0; }
+int32_t nb_sel_x(void) { return -1; }
+int32_t nb_sel_y(void) { return -1; }
+int32_t nb_under(float points) { (void)points; return 0; }
+
 int32_t nb_away(void) { return !NSApp.active; }
 // Moves the floating box with the mouse button that is down now.
 int32_t nb_drag_box(void) {
@@ -972,6 +977,11 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
         NSArray *p = [t componentsSeparatedByString:@">"];
         NSRange a = [g_page.string rangeOfString:p[0]], z = [g_page.string rangeOfString:p[1]];
         if (a.location != NSNotFound && z.location != NSNotFound) g_page.selectedRange = NSUnionRange(a, z);
+    } else if (what == 13) { // click a point of the window, as `x,y` from its top left
+        NSArray *p = [t componentsSeparatedByString:@","];
+        NSPoint at = NSMakePoint([p[0] doubleValue], g_win.contentView.bounds.size.height - [p[1] doubleValue]);
+        for (int up = 0; up < 2; up++)
+            [NSApp postEvent:[NSEvent mouseEventWithType:up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:g_win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:up ? 0 : 1] atStart:NO];
     } else if (what == 12) {
         [g_lights close];
     } else if (what == 7) { // name a speaker everywhere, as `old>new`

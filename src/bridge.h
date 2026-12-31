@@ -51,6 +51,22 @@ int32_t nb_send(const uint8_t *parts, size_t n, const uint8_t *title, size_t m, 
 int64_t nb_pref_get(uint8_t *buf, size_t len);         // the word list used last
 int32_t nb_pref_set(const uint8_t *s, size_t n);
 int32_t nb_audio_gone(const uint8_t *path, size_t n);  // swaps a note's audio link for a plain line
+// The note's heading, drawn at the top of the page and scrolling with it. `hint` shows while the note is empty.
+int32_t nb_head(const uint8_t *title, size_t n, const uint8_t *meta, size_t m, const uint8_t *hint, size_t h);
+int32_t nb_sel_x(void);                                // where the selection's own bar goes, in window points from
+int32_t nb_sel_y(void);                                // the top left: just under its last line. -1 when out of view
+int32_t nb_under(float points);                        // room kept clear at the end of the page
+// desk.m. Menus open with their corner at a window point and post an event for what was picked.
+int32_t nb_menu_record(float x, float y, uint32_t kind, const uint8_t *lists, size_t n); // lists: names, one per line, `*` before the one in use
+int32_t nb_menu_more(float x, float y, uint32_t audio); // audio: 1 when the note has a recording
+int32_t nb_tray(uint32_t state);                       // menu bar icon: 0 idle, 1 recording, 2 recording with the box hidden
+int64_t nb_heard(const uint8_t *path, size_t n, uint8_t *buf, size_t len); // "Heard today at 5:13 PM, 14 minutes"
+int64_t nb_edited(int64_t at, uint8_t *buf, size_t len); // "Edited 3 days ago"
+int32_t nb_sound_len(const uint8_t *path, size_t n);   // seconds in a recording, -1 when unknown
+int32_t nb_reduce(void);                               // 1 when the Mac is set to reduce motion
+int32_t nb_kind_get(void);                             // the kind of recording used last: 1 Speak, 2 Listen, 3 Call
+int32_t nb_kind_set(uint32_t kind);
+int32_t nb_rec_level(void);                            // sound.m: how loud it is now, 0 to 100
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
 void nb_post(NSString *name);                          // main thread only

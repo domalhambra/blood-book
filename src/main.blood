@@ -64,6 +64,20 @@ extern service Mac {
     fn play_stop() -> i32 = "nb_play_stop";
     fn play_at() -> i32 = "nb_play_at";
     fn play_on() -> i32 = "nb_play_on";
+    fn head(title: [u8], meta: [u8], hint: [u8]) -> i32 = "nb_head";
+    fn sel_x() -> i32 = "nb_sel_x";
+    fn sel_y() -> i32 = "nb_sel_y";
+    fn under(points: f32) -> i32 = "nb_under";
+    fn menu_record(x: f32, y: f32, kind: u32, lists: [u8]) -> i32 = "nb_menu_record";
+    fn menu_more(x: f32, y: f32, audio: u32) -> i32 = "nb_menu_more";
+    fn tray(state: u32) -> i32 = "nb_tray";
+    fn heard(path: [u8], mut buf: [u8]) -> i64 = "nb_heard";
+    fn edited(at: i64, mut buf: [u8]) -> i64 = "nb_edited";
+    fn sound_len(path: [u8]) -> i32 = "nb_sound_len";
+    fn reduce() -> i32 = "nb_reduce";
+    fn kind_get() -> i32 = "nb_kind_get";
+    fn kind_set(kind: u32) -> i32 = "nb_kind_set";
+    fn rec_level() -> i32 = "nb_rec_level";
     fn probe(what: u32, s: [u8]) -> i32 = "nb_probe";
 }
 
@@ -80,6 +94,9 @@ const ROWS: u64 = 8
 const STRIP: f32 = 30.0
 const BOX: f32 = 52.0
 const BAR: f32 = 40.0
+/// Something that moves a short way, and something that changes size.
+const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.16, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.16, bounce: 0.0 } }
+const GROW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.24, bounce: 0.12 }, exit: ui.motion.Spring { duration: 0.24, bounce: 0.0 } }
 
 /// Where a phrase ends, and the time mark that opens its paragraph, or 0.
 @derive(Copy) pub struct Spoken { pub at: u64, pub to: u64, pub mark: u64 }
@@ -114,6 +131,7 @@ pub struct State {
     who: bool = false
     names: bool = false
     marks: bool = false
+    look: bool = false
     /// Name of the note being written by voice, or empty.
     rec: str = ""
     kind: Kind = .Speak
@@ -191,10 +209,23 @@ priv fn turn_to(mut s: State, note: Option<u64>) needs { Mac } {
         }
     }
     find_audio(mut s)
+    put_head(s)
     if row_open(s) is .Some(r) {
         if r < s.first { s.first = r }
         if r >= s.first + ROWS { s.first = r + 1 - ROWS }
     }
+}
+
+/// The kind of recording behind a number from the bridge.
+priv fn kind_of(n: i32) -> Kind { match n { 1 => .Speak, 3 => .Call, _ => .Listen } }
+
+/// Tells the page what to put at its top.
+priv fn put_head(s: State) needs { Mac } {
+    let raw: [u8; 256] = [0; 256]
+    let n = if s.audio.len() > 0 { Mac.heard("${s.dir}/${s.audio}", mut raw) } else if at_open(s) is .Some(i) { Mac.edited(s.notes[i].modified, mut raw) } else { 0 }
+    let facts = if n > 0 { std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "" } } else { "" }
+    let meta = if s.rec.len() > 0 && s.open == s.rec { match s.kind { .Speak => "Speaking now", .Listen => "Listening now", .Call => "Recording the call" } } else { facts }
+    let _ = Mac.head(s.open, meta, "Write here, or press ${match kind_of(Mac.kind_get()) { .Speak => "Speak", .Listen => "Listen", .Call => "Call" }}")
 }
 
 /// Notes the open note's audio. The bar shows it.
@@ -690,6 +721,16 @@ priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
         }
         return
     }
+    if name.starts_with("kind ") {
+        let _ = Mac.kind_set(if name == "kind 1" { 1 } else if name == "kind 3" { 3 } else { 2 })
+        return
+    }
+    if name.starts_with("words ") {
+        s.list = name[6..name.len()].clone()
+        let _ = Mac.pref_set(s.list)
+        use_list(mut s)
+        return
+    }
     if name.starts_with("hear ") {
         let parts = split(name)
         if parts.len() == 3 { hear_from(mut s, (std.num.parse_u64(parts[1]) ?? 0).to_f32(), parts[2].clone()) }
@@ -701,6 +742,13 @@ priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
         "M" => if s.rec.len() > 0 { s.known = 1000000000000; label_ready(mut s); keep_voice(mut s); if_done(mut s) }
         "edit" => { s.dirty = true; s.lights = Mac.light_count() }
         "light" => { let _ = Mac.light(if Mac.sel() == 2 { 0 } else { 1 }); s.sel = Mac.sel() }
+        "words" => { s.list = ""; let _ = Mac.pref_set(""); use_list(mut s) }
+        "lights" => { let _ = Mac.lights_show() }
+        "more" => { let _ = Mac.menu_more(0.0, 0.0, if s.audio.len() > 0 { 1 } else { 0 }) }
+        "drop-audio" => if s.audio.len() > 0 { keep(mut s); s.mode = .Audio; s.to_box = true }
+        "tray-toggle" => if s.recording { let _ = Mac.rec_stop(); s.recording = false } else { record(mut s, kind_of(Mac.kind_get())) }
+        "tray-catch" => catch_now(mut s)
+        "tray-box" => s.box = !s.box
         "moved" => s.away = Mac.away() == 1
         "front" => { keep(mut s); reload(mut s) }
         "find" => { keep(mut s); s.mode = .Find; let q = s.query.clone(); fill_box(mut s, q); s.to_box = true }
@@ -752,7 +800,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
                 if s.seconds > 5 && Mac.rec_heard() == 0 { s.note = "Only silence so far. Play something, or check Notebook in System Settings, Privacy & Security." }
                 else if s.note.starts_with("Only silence") { s.note = "" }
             }
-            if s.marks { play_marks(mut s, mut cmds) } else if s.names { play_names(mut s, mut cmds) } else if s.who { play_who(mut s, mut cmds) } else if s.voice { play_voice(mut s, mut cmds) } else if s.script { play(mut s, mut cmds) }
+            if s.marks { play_marks(mut s, mut cmds) } else if s.names { play_names(mut s, mut cmds) } else if s.who { play_who(mut s, mut cmds) } else if s.look { play_look(mut s, mut cmds) } else if s.voice { play_voice(mut s, mut cmds) } else if s.script { play(mut s, mut cmds) }
         }
         .Save => keep(mut s)
         .Box(change) => {
@@ -849,7 +897,8 @@ priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
     let t = if s.dark { ui.Theme.dark() } else { ui.Theme.light() }
     let accent = if s.dark { ui.Color.from_rgb(0x2b4a78u32, 1.0) } else { ui.Color.from_rgb(0xd6e4fbu32, 1.0) }
     let root = v.style(ui.Style { bg: .Some(t.bg) })
-    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+    v.col("base", ui.Box { h: .Fill }) { mut v =>
         let strip = v.style(ui.Style { color: .Some(t.subtle), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(80.0, 8.0) })
         v.text_box("strip", if s.note.len() > 0 { s.note } else { "${s.hits.len()} of ${s.notes.len()} notes" }, .Fill, .Fixed { pt: STRIP }, strip)
         let top = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
@@ -864,13 +913,20 @@ priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
                 .Trash => v.field("box", "Return moves “${s.open}” to the Trash. Esc keeps it.", "", spec, { move q => Msg.Query(move q) })
             }
         }
-        v.col("list", ui.Box { h: .Fixed { pt: ROW * ROWS.to_f32() } }) { mut v =>
+        v.stack("lists", ui.Box { h: .Fixed { pt: ROW * ROWS.to_f32() } }) { mut v =>
+        if row_open(s) is .Some(at) {
+            let y = v.spring("pick", (at.to_f32() - s.first.to_f32()) * ROW, SLIDE)
+            v.col("under", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, right: 8.0, top: y, bottom: 0.0 } }) { mut v =>
+                v.rect("glide", ui.Box { h: .Fixed { pt: ROW }, style: v.style(ui.Style { bg: .Some(accent), radius: 6.0 }) })
+            }
+        }
+        v.col("list", ui.Box { h: .Fill }) { mut v =>
             let open = row_open(s) ?? std.u64.MAX
             let last = if s.first + ROWS < s.hits.len() { s.first + ROWS } else { s.hits.len() }
             for i in s.first..last {
                 let n = s.hits[i]
                 let on = i == open
-                let row = v.style(ui.Style { bg: if on { .Some(accent) } else { .None }, hover_bg: if on { .Some(accent) } else { .Some(t.surface) }, pad: ui.Insets.xy(20.0, 5.0), clip_children: true })
+                let row = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if on { ui.Color.clear() } else { t.surface }), pad: ui.Insets.xy(20.0, 5.0), clip_children: true })
                 v.row_ix(i, ui.Box { h: .Fixed { pt: ROW }, gap: 10.0, style: row }) { mut v =>
                     v.on_click(.Open(n))
                     let name = v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
@@ -890,6 +946,10 @@ priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
             .Wheel { dy, .. } => .Send(Msg.Wheel(dy))
             _ => .Pass
         } })
+        v.col("fade", ui.Box { h: .Fill, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+            v.rect("shade", ui.Box { h: .Fixed { pt: 34.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false, gradient: .Some(ui.Gradient { from: t.bg.with_alpha(0.0), to: t.bg, vertical: true }) }) })
+        }
+        }
         let rule = v.style(ui.Style { bg: .Some(t.border) })
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
         let bar = v.style(ui.Style { pad: ui.Insets.xy(12.0, 7.0) })
@@ -921,6 +981,23 @@ priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
                 v.button_styled("drop", "Delete audio", key, .DropAudio)
             }
         }
+    }
+    let pass = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("over", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 20.0 }, style: pass }) { mut v =>
+        let wide = v.spring("wide", if s.recording { 388.0 } else { 228.0 }, GROW)
+        let shell = v.style(ui.Style { overlay: true, bg: .Some(t.surface), border: .Some(t.border), border_w: 0.5, radius: 24.0, shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.4, pad: ui.Insets.all(6.0), clip_children: true })
+        v.row("capsule", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 48.0 }, gap: 4.0, align: .Center, style: shell }) { mut v =>
+            let quiet = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()), hover_bg: .Some(t.border), radius: 18.0, font: ui.Font.sized(0.0, ui.FACE_REGULAR) })
+            let loud = v.style(ui.Style { overlay: true, bg: .Some(t.text), hover_bg: .Some(t.text), color: .Some(t.bg), radius: 18.0, font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+            v.stack("a", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, style: pass }) { mut v =>
+                v.button_box("hit", "Play recording", .Fill, .Fill, quiet, .Play)
+                v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center, style: pass }) { mut v =>
+                    v.icon("i", if s.recording { "stop.fill" } else { "play" }, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: t.text }, overlay: true })
+                }
+            }
+            v.button_box("go", "Listen", .Fill, .Fill, loud, if s.recording { .Stop } else { .Lights })
+        }
+    }
         v.key(.Enter, ui.Mods {}, .Enter)
         v.key(.Escape, ui.Mods {}, .Escape)
         v.key(.Up, ui.Mods {}, .Up)
@@ -982,6 +1059,20 @@ priv fn play_marks(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs
         43 => { say(s, "sent: ${s.note}"); take_quote(mut s, true, 1); s.field.set("How To"); enter(mut s) }
         48 => { say(s, "sent: ${s.note}"); let _ = Mac.probe(6, "neg close"); let _ = Mac.light(0); say(s, "cleared, ${Mac.light_count()} left") }
         52 => cmds.quit()
+        _ => {}
+    }
+}
+
+/// Shows the window's states one after another, for photographs. try.sh takes them.
+priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    match s.ticks {
+        8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } }; say(s, "SHOT ready") }
+        20 => { let _ = Mac.probe(11, "keep the neg>shape comes"); say(s, "SHOT selected") }
+        32 => { let _ = Mac.lights_show(); say(s, "SHOT highlights") }
+        44 => { let _ = Mac.probe(12, ""); step(mut s, true); say(s, "SHOT written") }
+        56 => { s.recording = true; s.kind = .Listen; s.seconds = 76; say(s, "SHOT listening") }
+        68 => { s.kind = .Speak; s.seconds = 12; say(s, "SHOT speaking") }
+        80 => { s.recording = false; cmds.quit() }
         _ => {}
     }
 }
@@ -1086,7 +1177,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         let n = Mac.folder(mut raw)
         if n <= 0 { return 1u8 }
         let dir = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => { return 1u8 } }
-        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, marks: std.os.args().len() > 1 && std.os.args()[1] == "marks", names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1 }
+        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, marks: std.os.args().len() > 1 && std.os.args()[1] == "marks", look: std.os.args().len() > 1 && std.os.args()[1] == "look", names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1 }
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) {}
