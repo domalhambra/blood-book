@@ -1,0 +1,317 @@
+/// The capsule, the selection bar, and the floating box.
+/// The window capsule and the floating box share `draw_controls` for every capsule state.
+namespace notebook
+
+/// Target width of the capsule for the current state, matching the approved mockup.
+pub fn capsule_width(recording: bool, speaking: bool, finishing: bool, playing: bool, has_audio: bool) -> f32 {
+    if recording {
+        if speaking { 320.0 } else { 388.0 }
+    } else if finishing {
+        188.0
+    } else if playing {
+        440.0
+    } else if has_audio {
+        228.0
+    } else {
+        188.0
+    }
+}
+
+/// Label for the recording kind.
+pub fn kind_name(k: Kind) -> str {
+    match k {
+        .Speak => "Speak"
+        .Listen => "Listen"
+        .Call => "Call"
+    }
+}
+
+/// SF Symbol name for the recording kind.
+pub fn kind_icon(k: Kind) -> str {
+    match k {
+        .Speak => "mic.fill"
+        .Listen => "speaker.wave.2.fill"
+        .Call => "phone.fill"
+    }
+}
+
+/// Pill button with centered icon (or optional yellow square) and text, plus accessible label.
+priv fn pill_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    icon: str,
+    yellow_sq: bool,
+    w: ui.Sizing,
+    h: f32,
+    radius: f32,
+    bg: ui.Color,
+    hover_bg: ui.Color,
+    fg: ui.Color,
+    l: Look,
+    overlay: bool,
+    move msg: Msg,
+) {
+    let pass = v.style(ui.Style { overlay, blocks_input: false })
+    let hit = v.style(ui.Style {
+        overlay
+        bg: .Some(bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(hover_bg)
+        radius
+        font: ui.Font.sized(0.0, ui.FACE_REGULAR)
+    })
+    let txt = v.style(ui.Style {
+        overlay
+        blocks_input: false
+        color: .Some(fg)
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    })
+    v.stack(key, ui.Box { w, h: .Fixed { pt: h }, style: pass }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, hit, move msg)
+        v.row("face", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center, style: pass }) { mut v =>
+            v.decorative()
+            if yellow_sq {
+                let sq = v.style(ui.Style { overlay, blocks_input: false, bg: .Some(l.yellow), radius: 3.0 })
+                v.rect("sq", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: sq })
+            } else if icon.len() > 0 {
+                v.icon("i", icon, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: fg }, overlay })
+            }
+            v.text("t", label, txt)
+        }
+    }
+}
+
+/// Moving sound meter drawn from `Mac.rec_level()`.
+priv fn draw_meter(s: State, l: Look, count: u64, overlay: bool, mut v: ui.View<Msg>) {
+    let pass = v.style(ui.Style { overlay, blocks_input: false })
+    let bar_st = v.style(ui.Style { overlay, blocks_input: false, bg: .Some(l.mute), radius: 1.5 })
+    let bars = meter_bars(s.level, s.ticks, count, s.reduce)
+    v.row("meter", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 3.0, align: .Center, justify: .Center, style: pass }) { mut v =>
+        v.decorative()
+        for i in 0u64..bars.len() {
+            v.rect("b$i", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: bars[i] }, style: bar_st })
+        }
+    }
+}
+
+/// Draggable scrub bar for playback.
+priv fn draw_scrub(s: State, l: Look, track_w: f32, overlay: bool, mut v: ui.View<Msg>) {
+    let ratio = if s.sound_len > 0 && s.at >= 0 {
+        ui.clamp01(s.at.to_f32() / s.sound_len.to_f32())
+    } else {
+        0.0
+    }
+    let thumb: f32 = 14.0
+    let travel = if track_w > thumb { track_w - thumb } else { 0.0 }
+    let thumb_x = travel * ratio
+    let fill_w = if ratio > 0.0 { thumb_x + thumb * 0.5 } else { 0.0 }
+    let pass = v.style(ui.Style { overlay, blocks_input: false })
+    let hit = v.style(ui.Style {
+        overlay
+        bg: .Some(ui.Color.clear())
+        font: ui.Font.sized(0.0, ui.FACE_REGULAR)
+    })
+    let track_st = v.style(ui.Style { overlay, blocks_input: false, bg: .Some(l.raised_on), radius: 2.0 })
+    let fill_st = v.style(ui.Style { overlay, blocks_input: false, bg: .Some(l.ink), radius: 2.0 })
+    let thumb_bg = if l.dark { l.ink } else { l.raised }
+    let thumb_st = v.style(ui.Style {
+        overlay
+        blocks_input: false
+        bg: .Some(thumb_bg)
+        border: .Some(l.edge)
+        border_w: 1.0
+        radius: 7.0
+        shadow_blur: 3.0
+        shadow_dy: 1.0
+        shadow_alpha: if l.dark { 0.35 } else { 0.18 }
+    })
+    v.stack("scrub", ui.Box { w: .Fixed { pt: track_w }, h: .Fixed { pt: 24.0 }, style: pass }) { mut v =>
+        v.button_box("hit", "Place in the recording", .Fill, .Fill, hit, .Noop)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            .Some(Msg.Seek(ev.ratio_x()))
+        })
+        v.row("track_row", ui.Box { h: .Fill, align: .Center, style: pass }) { mut v =>
+            v.decorative()
+            v.rect("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: track_st })
+        }
+        if fill_w > 0.0 {
+            v.row("fill_row", ui.Box { h: .Fill, align: .Center, style: pass }) { mut v =>
+                v.decorative()
+                v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 4.0 }, style: fill_st })
+            }
+        }
+        v.row("thumb_row", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: thumb_x, right: 0.0, top: 0.0, bottom: 0.0 }, style: pass }) { mut v =>
+            v.decorative()
+            v.rect("thumb", ui.Box { w: .Fixed { pt: thumb }, h: .Fixed { pt: thumb }, style: thumb_st })
+        }
+    }
+}
+
+/// Shared row of controls used by both the window capsule and the floating box, for every state.
+pub fn draw_controls(s: State, l: Look, in_box: bool, overlay: bool, mut v: ui.View<Msg>) {
+    let pass = v.style(ui.Style { overlay, blocks_input: false })
+    let ink_hover = if l.dark { ui.Color.from_rgb(0xe0e0e2u32, 1.0) } else { ui.Color.from_rgb(0x323236u32, 1.0) }
+    let time_st = v.style(ui.Style { overlay, blocks_input: false, color: .Some(l.ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    let mute_st = v.style(ui.Style { overlay, blocks_input: false, color: .Some(l.mute), font: ui.Font.sized(13.0, ui.FACE_REGULAR), clip_children: true })
+    let hide_st = v.style(ui.Style {
+        overlay
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(l.raised_hov)
+        pressed_bg: .Some(l.raised_on)
+        color: .Some(l.mute)
+        radius: 18.0
+        font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center)
+    })
+
+    if s.recording && !(s.kind is .Speak) {
+        // Listening or Call: stop square, clock, meter (or other note's name, or Hide in box), Highlight.
+        let stop_hit = v.style(ui.Style {
+            overlay
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(l.raised_hov)
+            pressed_bg: .Some(l.raised_on)
+            radius: 18.0
+            font: ui.Font.sized(0.0, ui.FACE_REGULAR)
+        })
+        let sq_st = v.style(ui.Style { overlay, blocks_input: false, bg: .Some(l.red), radius: 3.0 })
+        v.stack("stop", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, style: pass }) { mut v =>
+            v.button_box("hit", "Stop", .Fill, .Fill, stop_hit, .Stop)
+            v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center, style: pass }) { mut v =>
+                v.decorative()
+                v.rect("sq", ui.Box { w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, style: sq_st })
+            }
+        }
+        v.text_box("clock", clock(s.seconds), if in_box { .Fill } else { .Fixed { pt: 44.0 } }, .Hug, time_st)
+        if in_box {
+            v.button_box("hide", "Hide", .Fixed { pt: 56.0 }, .Fixed { pt: 36.0 }, hide_st, .ShowBox(false))
+        } else if s.rec.len() > 0 && s.rec != s.open {
+            v.text_box("other", short_name(s.rec, 22), .Fill, .Hug, mute_st)
+        } else {
+            draw_meter(s, l, 18, overlay, mut v)
+        }
+        let catch_label = if s.now < s.caught_at + 3 { "Saved" } else { "Highlight" }
+        pill_button(mut v, "catch", catch_label, "", true, .Fixed { pt: 112.0 }, 36.0, 18.0, l.ink, ink_hover, l.on_ink, l, overlay, .Catch)
+        return
+    }
+
+    if s.recording && (s.kind is .Speak) {
+        // Speaking: clock, meter (or other note's name), Done.
+        let speak_time = v.style(ui.Style { overlay, blocks_input: false, color: .Some(l.ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets { left: 14.0, right: 0.0, top: 0.0, bottom: 0.0 } })
+        v.text_box("clock", clock(s.seconds), if in_box { .Fill } else { .Fixed { pt: 58.0 } }, .Hug, speak_time)
+        if in_box {
+            v.button_box("hide", "Hide", .Fixed { pt: 56.0 }, .Fixed { pt: 36.0 }, hide_st, .ShowBox(false))
+        } else if s.rec.len() > 0 && s.rec != s.open {
+            v.text_box("other", short_name(s.rec, 20), .Fill, .Hug, mute_st)
+        } else {
+            draw_meter(s, l, 15, overlay, mut v)
+        }
+        pill_button(mut v, "done", "Done", "", false, .Fixed { pt: 76.0 }, 36.0, 18.0, l.ink, ink_hover, l.on_ink, l, overlay, .Stop)
+        return
+    }
+
+    if s.rec.len() > 0 {
+        // Finishing: last words still being written after Stop.
+        pill_button(mut v, "finishing", "Finishing", "", false, .Fill, 36.0, 18.0, l.raised_on, l.raised_on, l.mute, l, overlay, .Noop)
+        return
+    }
+
+    if s.playing || s.at >= 0 {
+        // Playing or paused part way: play/pause, scrub bar, time, close.
+        let sym = if s.playing { "pause.fill" } else { "play.fill" }
+        let lbl = if s.playing { "Pause" } else { "Play" }
+        icon_button(mut v, "play", lbl, sym, 36.0, 36.0, 14.0, l.ink, l, 18.0, overlay, .Play)
+        let pos = if s.at >= 0 { s.at.to_u64() } else { 0u64 }
+        let known = s.sound_len > 0
+        let time_str = if known { "${clock(pos)} of ${clock(s.sound_len.to_u64())}" } else { clock(pos) }
+        let time_w: f32 = if known { 96.0 } else { 44.0 }
+        let track_w: f32 = if in_box { 488.0 - 36.0 - time_w - 32.0 - 20.0 } else { 428.0 - 36.0 - time_w - 32.0 - 20.0 }
+        draw_scrub(s, l, track_w, overlay, mut v)
+        let pt_st = v.style(ui.Style { overlay, blocks_input: false, color: .Some(l.mute), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right), pad: ui.Insets { left: 4.0, right: 4.0, top: 0.0, bottom: 0.0 } })
+        v.text_box("pos", time_str, .Fixed { pt: time_w }, .Hug, pt_st)
+        icon_button(mut v, "close_play", "Close player", "xmark", 32.0, 32.0, 11.0, l.mute, l, 16.0, overlay, .PlayStop)
+        return
+    }
+
+    // Ready state: optional play button, main record button, menu chevron.
+    if s.audio.len() > 0 {
+        icon_button(mut v, "play", "Play recording", "play.fill", 36.0, 36.0, 13.0, l.ink, l, 18.0, overlay, .Play)
+    }
+    pill_button(mut v, "go", kind_name(s.last_kind), kind_icon(s.last_kind), false, .Fill, 36.0, 18.0, l.ink, ink_hover, l.on_ink, l, overlay, .Record(s.last_kind))
+    let mx = v.width() * 0.5
+    let my = v.height() - 76.0
+    icon_button(mut v, "menu", "Choose what to record", "chevron.up", 36.0, 36.0, 11.0, l.ink, l, 18.0, overlay, .MenuRecord { x: mx, y: my })
+}
+
+/// The bottom-centered capsule over the page.
+pub fn draw_capsule(s: State, l: Look, mut v: ui.View<Msg>) {
+    let pass = v.style(ui.Style { overlay: true, blocks_input: false })
+    let target_w = capsule_width(s.recording, s.kind is .Speak, !s.recording && s.rec.len() > 0, s.playing || s.at >= 0, s.audio.len() > 0)
+    let wide = v.spring("wide", target_w, GROW)
+    let shell = raised_style(mut v, l, 24.0, ui.Insets.all(6.0), true)
+    v.col("over", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 20.0 }, style: pass }) { mut v =>
+        v.row("capsule", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 48.0 }, gap: 4.0, align: .Center, style: shell }) { mut v =>
+            draw_controls(s, l, false, true, mut v)
+        }
+    }
+}
+
+/// The floating selection bar drawn over the page when words are selected.
+pub fn draw_selection_bar(s: State, l: Look, mut v: ui.View<Msg>) {
+    if s.sel <= 0 || s.sel_x < 0 || s.sel_y < 0 { return }
+    let bar_w: f32 = if s.sel == 2 { 154.0 } else { 182.0 }
+    let bar_h: f32 = 36.0
+    let (bx, by) = clamp_bar_pos(s.sel_x.to_f32(), s.sel_y.to_f32(), bar_w, bar_h, v.width(), v.height(), TOP_H + 6.0)
+    let pass = v.style(ui.Style { overlay: true, blocks_input: false })
+    let shell = raised_style(mut v, l, 10.0, ui.Insets.all(4.0), true)
+    let btn_w: f32 = if s.sel == 2 { 74.0 } else { 102.0 }
+    let lbl = if s.sel == 2 { "Clear" } else { "Highlight" }
+    v.col("sel_over", ui.Box { h: .Fill, pad: ui.Insets { left: bx, top: by, right: 0.0, bottom: 0.0 }, style: pass }) { mut v =>
+        v.row("sel_bar", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: bar_h }, gap: 2.0, align: .Center, style: shell }) { mut v =>
+            pill_button(mut v, "light", lbl, "", true, .Fixed { pt: btn_w }, 28.0, 6.0, ui.Color.clear(), l.raised_hov, l.ink, l, true, .Light(s.sel == 1))
+            icon_button(mut v, "copy", "Copy as a quote", "doc.on.doc", 32.0, 28.0, 13.0, l.mute, l, 6.0, true, .Take { send: false, which: 0 - 1 })
+            icon_button(mut v, "send", "Send to Inspiration", "square.and.arrow.up", 32.0, 28.0, 13.0, l.mute, l, 6.0, true, .Take { send: true, which: 0 - 1 })
+        }
+    }
+}
+
+/// The floating box shown while another app is in front. Always dark.
+/// Keeps the last words on a separate line above the shared `draw_controls` row.
+pub fn draw_box(s: State, mut v: ui.View<Msg>) {
+    let l = Look.dark()
+    let card = v.style(ui.Style {
+        bg: .Some(l.raised)
+        border: .Some(l.edge)
+        border_w: 1.0
+        radius: 24.0
+        pad: ui.Insets { left: 6.0, right: 6.0, top: 12.0, bottom: 6.0 }
+    })
+    v.col("card", ui.Box { h: .Fill, gap: 8.0, style: card }) { mut v =>
+        let words_wrap = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 0.0 }, clip_children: true })
+        v.row("words", ui.Box { h: .Fixed { pt: 42.0 }, gap: 4.0, align: .Start, style: words_wrap }) { mut v =>
+            let strong = v.style(ui.Style { color: .Some(l.ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR), clip_children: true })
+            let muted = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.sized(14.0, ui.FACE_REGULAR), clip_children: true })
+            if s.settled_line.len() > 0 && s.live_line.len() > 0 {
+                v.text_box("settled", s.settled_line, .Hug, .Fill, strong)
+                v.text_box("live", s.live_line, .Fill, .Fill, muted)
+            } else if s.live_line.len() > 0 {
+                v.text_box("live", s.live_line, .Fill, .Fill, muted)
+            } else if s.settled_line.len() > 0 {
+                v.text_box("settled", s.settled_line, .Fill, .Fill, strong)
+            } else if s.line.len() > 0 {
+                v.text_box("line", s.line, .Fill, .Fill, strong)
+            } else {
+                v.text_box("idle", "Listening", .Fill, .Fill, muted)
+            }
+        }
+        v.row("controls", ui.Box { h: .Fixed { pt: 36.0 }, gap: 4.0, align: .Center }) { mut v =>
+            draw_controls(s, l, true, false, mut v)
+        }
+        // Dragging anywhere else moves the box.
+        v.on_input({ move e => match e.kind {
+            .Down { .. } => .Send(Msg.Drag)
+            _ => .Pass
+        } })
+    }
+}

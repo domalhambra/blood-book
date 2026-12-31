@@ -1,0 +1,59 @@
+namespace notebook
+
+test "count_label formats totals and search hits" {
+    assert count_label(21, 21, false) == "21 notes"
+    assert count_label(1, 1, false) == "1 note"
+    assert count_label(0, 0, false) == "0 notes"
+    assert count_label(21, 3, true) == "3 found"
+    assert count_label(21, 0, true) == "0 found"
+}
+
+test "row_preview strips audio links, timestamps, speakers and markdown" {
+    let talk = "[Audio from Listen, Dec 30 at 5.13 PM](audio/2026-12-30-171300-listen.aac)\n\n[0:00] **Ann Lee:** Bring the window light.\n\n[1:05] **Speaker 2:** So the window ==does everything?=="
+    assert row_preview(talk, 120) == "Bring the window light. So the window does everything?"
+
+    let md = "# Window light\n\n> The window is **primary**.\n- Try `no` first."
+    assert row_preview(md, 120) == "Window light The window is primary. Try no first."
+
+    let utf8 = "Café “north light” ☕️ and more words"
+    assert row_preview(utf8, 12) == "Café “north"
+}
+
+test "short_name truncates on character boundaries" {
+    assert short_name("Talk", 10) == "Talk"
+    assert short_name("Café notes ☕️ extra", 10) == "Café note…"
+    assert short_name("Window light talk", 12) == "Window ligh…"
+}
+
+test "word_lists_menu strips prefix, sorts and marks active list" {
+    let notes: Vec<Note> = [
+        Note { name: "Talk", text: "", modified: 10 }
+        Note { name: "Words for Philosophy", text: "", modified: 9 }
+        Note { name: "Words for Cinematography", text: "", modified: 8 }
+        Note { name: "Words for ", text: "", modified: 7 }
+    ]
+    assert word_lists_menu(notes, "Words for Cinematography") == "*Cinematography\nPhilosophy"
+    assert word_lists_menu(notes, "") == "Cinematography\nPhilosophy"
+}
+
+test "clamp_bar_pos keeps selection bar inside the window" {
+    let (x1, y1) = clamp_bar_pos(5.0, 100.0, 180.0, 36.0, 760.0, 720.0, 295.0)
+    assert x1 == 12.0 && y1 == 295.0
+    let (x2, y2) = clamp_bar_pos(700.0, 700.0, 180.0, 36.0, 760.0, 720.0, 295.0)
+    assert x2 == 568.0 && y2 == 600.0
+}
+
+test "meter_bars stays within 4..20 pt" {
+    let bars = meter_bars(50, 3, 16, false)
+    assert bars.len() == 16
+    for h in bars { assert h >= 4.0 && h <= 20.0 }
+}
+
+test "capsule_width matches approved mockup for every state" {
+    assert capsule_width(false, false, false, false, false) == 188.0
+    assert capsule_width(false, false, false, false, true) == 228.0
+    assert capsule_width(false, false, true, false, false) == 188.0
+    assert capsule_width(true, false, false, false, false) == 388.0
+    assert capsule_width(true, true, false, false, false) == 320.0
+    assert capsule_width(false, false, false, true, true) == 440.0
+}
