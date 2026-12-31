@@ -29,9 +29,9 @@ pub fn kind_name(k: Kind) -> str {
 /// SF Symbol name for the recording kind.
 pub fn kind_icon(k: Kind) -> str {
     match k {
-        .Speak => "mic.fill"
-        .Listen => "speaker.wave.2.fill"
-        .Call => "phone.fill"
+        .Speak => "mic"
+        .Listen => "speaker.wave.2"
+        .Call => "phone"
     }
 }
 
@@ -236,7 +236,7 @@ pub fn draw_controls(s: State, l: Look, in_box: bool, overlay: bool, mut v: ui.V
 
     // Ready state: optional play button, main record button, menu chevron.
     if s.audio.len() > 0 {
-        icon_button(mut v, "play", "Play recording", "play.fill", 36.0, 36.0, 13.0, l.ink, l, 18.0, overlay, .Play)
+        icon_button(mut v, "play", "Play recording", "play", 36.0, 36.0, 13.0, l.ink, l, 18.0, overlay, .Play)
     }
     pill_button(mut v, "go", kind_name(s.last_kind), kind_icon(s.last_kind), false, .Fill, 36.0, 18.0, l.ink, ink_hover, l.on_ink, l, overlay, .Record(s.last_kind))
     let mx = v.width() * 0.5

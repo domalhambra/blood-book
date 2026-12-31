@@ -435,7 +435,7 @@ static NSString *clean(NSString *t, NSRange sel) {
     _titleBtn.frame = NSMakeRect(0, 0, tw, 26.0);
 
     CGFloat metaY = 28.0;
-    CGFloat metaW = _metaLabel.stringValue.length ? ceil([_metaLabel.stringValue sizeWithAttributes:@{ NSFontAttributeName: _metaLabel.font }].width) + 2.0 : 0.0;
+    CGFloat metaW = _metaLabel.stringValue.length ? ceil(_metaLabel.fittingSize.width) : 0.0;
     CGFloat lightsW = 0.0;
     if (!_lightsBtn.hidden) {
         CGFloat lw = ceil([_lightsLabel.stringValue sizeWithAttributes:@{ NSFontAttributeName: _lightsLabel.font }].width) + 2.0;
