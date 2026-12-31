@@ -186,7 +186,7 @@ pub fn kind_icon(k: Kind) -> str {
 }
 
 /// Pill button with centered icon (or optional yellow square) and text, plus accessible label.
-priv fn pill_button(
+pub fn pill_button(
     mut v: ui.View<Msg>,
     key: str,
     label: str,
@@ -458,7 +458,7 @@ pub fn draw_selection_bar(s: State, l: Look, mut v: ui.View<Msg>) {
 }
 
 /// Draws up to two wrapped lines of live words (16 pt, settled strong, still-changing muted, newest in view).
-priv fn draw_words_block(settled_src: str, live_src: str, idle_txt: str, words_h: f32, justify: ui.Justify, l: Look, mut v: ui.View<Msg>) {
+pub fn draw_words_block(settled_src: str, live_src: str, idle_txt: str, words_h: f32, justify: ui.Justify, l: Look, mut v: ui.View<Msg>) {
     let font = ui.Font.sized(16.0, ui.FACE_REGULAR)
     let strong = v.style(ui.Style { blocks_input: false, color: .Some(l.ink), font })
     let muted = v.style(ui.Style { blocks_input: false, color: .Some(l.mute), font })
@@ -490,178 +490,6 @@ priv fn draw_box_words(s: State, l: Look, words_h: f32, mut v: ui.View<Msg>) {
     let settled_src = if s.settled_line.len() > 0 { s.settled_line.clone() } else if s.live_line.len() == 0 && s.line.len() > 0 { s.line.clone() } else { "" }
     let idle_txt = if s.kind is .Speak { "Speaking" } else { "Listening" }
     draw_words_block(settled_src, s.live_line, idle_txt, words_h, .End, l, mut v)
-}
-
-/// Counts UTF-8 characters in `s`.
-priv fn char_len(s: str) -> u64 {
-    let at: u64 = 0
-    let count: u64 = 0
-    while at < s.len() {
-        let d = std.text.decode_char(s, at)
-        count += 1
-        at += d.len
-    }
-    count
-}
-
-/// Label for the `Typed` dictation state, shortening long app names with an ellipsis.
-pub fn dict_typed_label(app: str) -> str {
-    let clean = app.trim()
-    if clean.len() == 0 { "Typed" } else { "Typed into ${short_name(clean, 22)}" }
-}
-
-/// Target width of the floating panel while dictating, sized so nothing clips.
-pub fn dict_box_width(stage: DictStage) -> f32 {
-    match stage {
-        .Held | .Reading => 500.0
-        .Typed { app } => {
-            if app.trim().len() == 0 { return 180.0 }
-            let n = char_len(dict_typed_label(app)).to_f32()
-            let est = 122.0 + n * 8.2
-            if est < 244.0 { 244.0 } else if est > 440.0 { 440.0 } else { est }
-        }
-        .Kept => 404.0
-        .Ask => 440.0
-        .Trouble { msg } => {
-            let n = char_len(msg).to_f32()
-            let est = 112.0 + n * 8.2
-            if est < 244.0 { 244.0 } else if est > 460.0 { 460.0 } else { est }
-        }
-        .Off => 244.0
-    }
-}
-
-/// Target height of the floating panel while dictating.
-pub fn dict_box_height(stage: DictStage) -> f32 {
-    match stage {
-        .Held | .Reading => 104.0
-        .Ask => 64.0
-        .Trouble { msg } => if char_len(msg) > 42 { 64.0 } else { 48.0 }
-        _ => 48.0
-    }
-}
-
-/// Draws up to two lines of 14 pt text without clipping.
-priv fn draw_wrapped_14(text: str, max_w: f32, l: Look, mut v: ui.View<Msg>) {
-    let font = ui.Font.sized(14.0, ui.FACE_REGULAR)
-    let ink_st = v.style(ui.Style { blocks_input: false, color: .Some(l.ink), font })
-    let ws = split_words(text)
-    let ww: Vec<f32> = Vec.with_capacity(ws.len())
-    for w in ws { ww.push(v.measure_text(w, font)) }
-    let space_w = v.measure_text(" ", font)
-    let lines = pack_lines(ws, [], ww, [], space_w, max_w, 2u64)
-    v.col("msg_lines", ui.Box { w: .Fill, gap: 1.0, justify: .Center }) { mut v =>
-        for i in 0u64..lines.len() {
-            v.text_box("m$i", lines[i].settled, .Fill, .Fixed { pt: 19.0 }, ink_st)
-        }
-    }
-}
-
-/// Floating dictation capsule: always dark, never clips, never steals keyboard focus.
-priv fn draw_dict_box(s: State, mut v: ui.View<Msg>) {
-    let l = Look.dark()
-    let ink_hover = ui.Color.from_rgb(0xe0e0e2u32, 1.0)
-    let pass = v.style(ui.Style { blocks_input: false })
-    let quiet_btn = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(l.raised_hov)
-        pressed_bg: .Some(l.raised_on)
-        color: .Some(l.mute)
-        radius: 18.0
-        font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center)
-    })
-    let text14 = v.style(ui.Style { blocks_input: false, color: .Some(l.ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
-    let hint13 = v.style(ui.Style { blocks_input: false, color: .Some(l.mute), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-
-    match s.dict.stage {
-        .Held | .Reading => {
-            let held = s.dict.stage is .Held
-            let card = v.style(ui.Style {
-                bg: .Some(l.raised)
-                border: .Some(l.edge)
-                border_w: 1.0
-                radius: 24.0
-                pad: ui.Insets { left: 6.0, right: 6.0, top: 14.0, bottom: 6.0 }
-            })
-            let bar_st = v.style(ui.Style { blocks_input: false, bg: .Some(l.mute), radius: 1.5 })
-            let bars = meter_bars(if held { s.dict_level } else { 0 }, s.ticks, 18, s.reduce || !held)
-            v.col("dict_card", ui.Box { h: .Fill, gap: 0.0, justify: .Start, style: card }) { mut v =>
-                draw_words_block(s.dict.settled_words(), s.dict.live_words(), "Listening", 48.0, .Start, l, mut v)
-                let foot = v.style(ui.Style { blocks_input: false, pad: ui.Insets { left: 14.0, right: 16.0, top: 0.0, bottom: 0.0 } })
-                v.row("foot", ui.Box { h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center, style: foot }) { mut v =>
-                    v.icon("mic", "mic", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: if held { l.red } else { l.mute } } })
-                    v.row("dmeter", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 3.0, align: .Center, justify: .Start, style: pass }) { mut v =>
-                        v.decorative()
-                        for i in 0u64..bars.len() {
-                            v.rect("db$i", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: bars[i] }, style: bar_st })
-                        }
-                    }
-                    v.text("hint", if held { "Let go to type it. Esc cancels." } else { "One moment" }, hint13)
-                }
-            }
-        }
-        .Typed { app } => {
-            let card = v.style(ui.Style {
-                bg: .Some(l.raised)
-                border: .Some(l.edge)
-                border_w: 1.0
-                radius: 24.0
-                pad: ui.Insets { left: 18.0, right: 6.0, top: 6.0, bottom: 6.0 }
-            })
-            v.row("dict_card", ui.Box { h: .Fill, gap: 10.0, align: .Center, style: card }) { mut v =>
-                v.icon("chk", "checkmark", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, tint: .Color { color: l.ink } })
-                v.text_box("lbl", dict_typed_label(app), .Fill, .Hug, text14)
-                v.button_box("undo", "Undo", .Fixed { pt: 62.0 }, .Fixed { pt: 36.0 }, quiet_btn, .DictUndo)
-            }
-        }
-        .Kept => {
-            let card = v.style(ui.Style {
-                bg: .Some(l.raised)
-                border: .Some(l.edge)
-                border_w: 1.0
-                radius: 24.0
-                pad: ui.Insets { left: 18.0, right: 6.0, top: 6.0, bottom: 6.0 }
-            })
-            v.row("dict_card", ui.Box { h: .Fill, gap: 10.0, align: .Center, style: card }) { mut v =>
-                v.icon("pen", "pencil", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, tint: .Color { color: l.ink } })
-                v.text_box("lbl", "Nowhere to type, so it’s in today’s note", .Fill, .Hug, text14)
-                pill_button(mut v, "open", "Open", "", false, .Fixed { pt: 68.0 }, 36.0, 18.0, l.ink, ink_hover, l.on_ink, l, false, .DictOpen)
-            }
-        }
-        .Ask => {
-            let card = v.style(ui.Style {
-                bg: .Some(l.raised)
-                border: .Some(l.edge)
-                border_w: 1.0
-                radius: 24.0
-                pad: ui.Insets { left: 18.0, right: 8.0, top: 8.0, bottom: 8.0 }
-            })
-            v.row("dict_card", ui.Box { h: .Fill, gap: 12.0, align: .Center, style: card }) { mut v =>
-                draw_wrapped_14("macOS hasn’t let BloodBook type yet. Your words are in today’s note.", 324.0, l, mut v)
-                pill_button(mut v, "allow", "Allow", "", false, .Fixed { pt: 72.0 }, 36.0, 18.0, l.ink, ink_hover, l.on_ink, l, false, .DictAllow)
-            }
-        }
-        .Trouble { msg } => {
-            let card = v.style(ui.Style {
-                bg: .Some(l.raised)
-                border: .Some(l.edge)
-                border_w: 1.0
-                radius: 24.0
-                pad: ui.Insets { left: 18.0, right: 6.0, top: 6.0, bottom: 6.0 }
-            })
-            let max_w = if v.width() > 96.0 { v.width() - 96.0 } else { 300.0 }
-            v.row("dict_card", ui.Box { h: .Fill, gap: 10.0, align: .Center, style: card }) { mut v =>
-                draw_wrapped_14(msg, max_w, l, mut v)
-                v.button_box("ok", "OK", .Fixed { pt: 52.0 }, .Fixed { pt: 36.0 }, quiet_btn, .DictOk)
-            }
-        }
-        .Off => {}
-    }
-    v.on_input({ move e => match e.kind {
-        .Move => if !s.box_hover { .Send(Msg.BoxHover(true)) } else { .Pass }
-        .Leave => if s.box_hover { .Send(Msg.BoxHover(false)) } else { .Pass }
-        _ => .Pass
-    } })
 }
 
 /// The floating box: always dark, shows dictation when active, otherwise the shared controls.

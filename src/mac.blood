@@ -1,0 +1,135 @@
+/// Foreign function declarations for the Objective-C macOS bridge, grouped by subject.
+/// All app state and event handling live in the feature files.
+namespace bloodbook
+
+/// macOS bridge functions implemented in `src/*.m` and declared in `src/*.h`.
+extern service Mac {
+    // Event loop, window, and page editor
+    fn wake_fd() -> i32 = "nb_wake_fd";
+    fn next_event(mut buf: [u8]) -> i64 = "nb_next_event";
+    fn attach() -> i32 = "nb_attach";
+    fn layout(top: f32) -> i32 = "nb_layout";
+    fn under(points: f32) -> i32 = "nb_under";
+    fn set_text(s: [u8], editable: u32) -> i32 = "nb_set_text";
+    fn text_len() -> i64 = "nb_text_len";
+    fn get_text(mut buf: [u8]) -> i64 = "nb_get_text";
+    fn page_append(s: [u8]) -> i32 = "nb_page_append";
+    fn marks(s: [u8]) -> i32 = "nb_marks";
+    fn focus(page: u32) -> i32 = "nb_focus";
+    fn front() -> i32 = "nb_front";
+    fn head(title: [u8], meta: [u8], hint: [u8]) -> i32 = "nb_head";
+    fn dark() -> i32 = "nb_dark";
+    fn theme(dark: u32) -> i32 = "nb_theme";
+    fn reduce() -> i32 = "nb_reduce";
+    fn away() -> i32 = "nb_away";
+    fn wait(ms: u32) -> i32 = "nb_wait";
+    fn leave() -> i32 = "nb_leave";
+
+    // Files, time, and saved preferences
+    fn folder(mut buf: [u8]) -> i64 = "nb_folder";
+    fn trash(path: [u8]) -> i32 = "nb_trash";
+    fn now() -> i64 = "nb_now";
+    fn now_ms() -> i64 = "nb_now_ms";
+    fn stamp(form: u32, mut buf: [u8]) -> i64 = "nb_stamp";
+    fn heard(path: [u8], mut buf: [u8]) -> i64 = "nb_heard";
+    fn edited(at: i64, mut buf: [u8]) -> i64 = "nb_edited";
+    fn sound_len(path: [u8]) -> i32 = "nb_sound_len";
+    fn audio_gone(path: [u8]) -> i32 = "nb_audio_gone";
+    fn pref_get(mut buf: [u8]) -> i64 = "nb_pref_get";
+    fn pref_set(s: [u8]) -> i32 = "nb_pref_set";
+    fn kind_get() -> i32 = "nb_kind_get";
+    fn kind_set(kind: u32) -> i32 = "nb_kind_set";
+
+    // Dictation into any app
+    fn key(which: u32) -> i32 = "nb_key";
+    fn dict_start() -> i32 = "nb_dict_start";
+    fn dict_stop() -> i32 = "nb_dict_stop";
+    fn dict_cancel() -> i32 = "nb_dict_cancel";
+    fn dict_ms() -> i32 = "nb_dict_ms";
+    fn dict_level() -> i32 = "nb_dict_level";
+    fn dict_words(terms: [u8]) -> i32 = "nb_dict_words";
+    fn dict_fix(from_ms: u64, to_ms: u64) -> i32 = "nb_dict_fix";
+    fn target(mut name: [u8]) -> i32 = "nb_target";
+    fn target_joins() -> i32 = "nb_target_joins";
+    fn dict_type(text: [u8]) -> i32 = "nb_type";
+    fn dict_untype() -> i32 = "nb_untype";
+    fn allow_typing() -> i32 = "nb_allow_typing";
+    fn dict_pref(what: u32) -> i32 = "nb_dict_pref";
+
+    // Live transcript and word updates
+    fn live_begin(at_cursor: u32) -> i32 = "nb_live_begin";
+    fn live_show() -> i32 = "nb_live_show";
+    fn live_end() -> i32 = "nb_live_end";
+    fn live_len() -> i64 = "nb_live_len";
+    fn live_get(mut buf: [u8]) -> i64 = "nb_live_get";
+    fn live_add(s: [u8]) -> i32 = "nb_live_add";
+    fn word_put(after: u64, before: u64, id: u64, s: [u8]) -> i32 = "nb_word_put";
+    fn word_mark(after: u64, id: u64, s: [u8]) -> i32 = "nb_word_mark";
+    fn word_change(id: u64, s: [u8]) -> i32 = "nb_word_change";
+    fn word_drop(id: u64) -> i32 = "nb_word_drop";
+    fn word_text(id: u64, mut buf: [u8]) -> i64 = "nb_word_text";
+    fn word_settle(id: u64, keep: u32) -> i32 = "nb_word_settle";
+    fn live_style() -> i32 = "nb_live_style";
+    fn turn(id: u64, s: [u8]) -> i32 = "nb_turn";
+    fn who_on() -> i32 = "nb_who_on";
+
+    // Recording, correction, and playback
+    fn rec_start(from: u32, path: [u8]) -> i32 = "nb_rec_start";
+    fn rec_stop() -> i32 = "nb_rec_stop";
+    fn rec_seconds() -> i32 = "nb_rec_seconds";
+    fn rec_ms() -> i32 = "nb_rec_ms";
+    fn rec_heard() -> i32 = "nb_rec_heard";
+    fn rec_level() -> i32 = "nb_rec_level";
+    fn fix_start() -> i32 = "nb_fix_start";
+    fn fix_words(terms: [u8]) -> i32 = "nb_fix_words";
+    fn fix(from_ms: u64, to_ms: u64) -> i32 = "nb_fix";
+    fn fix_stop() -> i32 = "nb_fix_stop";
+    fn play(path: [u8], at: f32) -> i32 = "nb_play";
+    fn play_pause() -> i32 = "nb_play_pause";
+    fn play_stop() -> i32 = "nb_play_stop";
+    fn play_at() -> i32 = "nb_play_at";
+    fn play_on() -> i32 = "nb_play_on";
+
+    // Highlights, quotes, and Notion
+    fn sel() -> i32 = "nb_sel";
+    fn sel_x() -> i32 = "nb_sel_x";
+    fn sel_y() -> i32 = "nb_sel_y";
+    fn light(on: u32) -> i32 = "nb_light";
+    fn light_count() -> i32 = "nb_light_count";
+    fn lights_show() -> i32 = "nb_lights_show";
+    fn word_light(from: u64, to: u64) -> i32 = "nb_word_light";
+    fn parts(which: i32) -> i64 = "nb_parts";
+    fn parts_get(mut buf: [u8]) -> i64 = "nb_parts_get";
+    fn clip(s: [u8]) -> i32 = "nb_clip";
+    fn source_get(note: [u8], mut buf: [u8]) -> i64 = "nb_source_get";
+    fn source_set(note: [u8], s: [u8]) -> i32 = "nb_source_set";
+    fn send(parts: [u8], title: [u8], note: [u8]) -> i32 = "nb_send";
+
+    // Menus and menu bar icon
+    fn menu_record(x: f32, y: f32, kind: u32, lists: [u8]) -> i32 = "nb_menu_record";
+    fn menu_record_box(x: f32, y: f32, kind: u32, lists: [u8], put_back: u32) -> i32 = "nb_menu_record_box";
+    fn menu_more(x: f32, y: f32, audio: u32) -> i32 = "nb_menu_more";
+    fn tray(state: u32) -> i32 = "nb_tray";
+
+    // Floating box placement, dragging, and cursor
+    fn page_open() -> i32 = "nb_page_open";
+    fn page_x() -> f32 = "nb_page_x";
+    fn page_y() -> f32 = "nb_page_y";
+    fn page_w() -> f32 = "nb_page_w";
+    fn page_h() -> f32 = "nb_page_h";
+    fn box_x() -> f32 = "nb_box_x";
+    fn box_y() -> f32 = "nb_box_y";
+    fn on_screen(x: f32, y: f32, w: f32, h: f32) -> i32 = "nb_on_screen";
+    fn default_box_x(w: f32) -> f32 = "nb_default_box_x";
+    fn default_box_y() -> f32 = "nb_default_box_y";
+    fn screen_top(x: f32, y: f32) -> f32 = "nb_screen_top";
+    fn box_pref_get() -> i32 = "nb_box_pref_get";
+    fn box_pref_x() -> f32 = "nb_box_pref_x";
+    fn box_pref_y() -> f32 = "nb_box_pref_y";
+    fn box_pref_set(out: u32, pinned: u32, has_pos: u32, x: f32, y: f32) -> i32 = "nb_box_pref_set";
+    fn cursor(kind: u32) -> i32 = "nb_cursor";
+    fn grab(box: u32, w: f32, skip_from: f32, skip_to: f32) -> i32 = "nb_grab";
+
+    // Self-test probe
+    fn probe(what: [u8], arg: [u8]) -> i32 = "nb_probe";
+}

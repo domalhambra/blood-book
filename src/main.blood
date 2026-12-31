@@ -1,124 +1,6 @@
 /// The window: one box to find or start a note, the matching notes under it, and the page below.
 namespace bloodbook
 
-extern service Mac {
-    fn wake_fd() -> i32 = "nb_wake_fd";
-    fn next_event(mut buf: [u8]) -> i64 = "nb_next_event";
-    fn attach() -> i32 = "nb_attach";
-    fn layout(top: f32) -> i32 = "nb_layout";
-    fn set_text(s: [u8], editable: u32) -> i32 = "nb_set_text";
-    fn text_len() -> i64 = "nb_text_len";
-    fn get_text(mut buf: [u8]) -> i64 = "nb_get_text";
-    fn marks(s: [u8]) -> i32 = "nb_marks";
-    fn focus(page: u32) -> i32 = "nb_focus";
-    fn dark() -> i32 = "nb_dark";
-    fn theme(dark: u32) -> i32 = "nb_theme";
-    fn folder(mut buf: [u8]) -> i64 = "nb_folder";
-    fn trash(path: [u8]) -> i32 = "nb_trash";
-    fn now() -> i64 = "nb_now";
-    fn stamp(form: u32, mut buf: [u8]) -> i64 = "nb_stamp";
-    fn page_append(s: [u8]) -> i32 = "nb_page_append";
-    fn front() -> i32 = "nb_front";
-    fn key(which: u32) -> i32 = "nb_key";
-    fn key_shared() -> i32 = "nb_key_shared";
-    fn dict_start() -> i32 = "nb_dict_start";
-    fn dict_stop() -> i32 = "nb_dict_stop";
-    fn dict_cancel() -> i32 = "nb_dict_cancel";
-    fn dict_ms() -> i32 = "nb_dict_ms";
-    fn dict_level() -> i32 = "nb_dict_level";
-    fn dict_words(terms: [u8]) -> i32 = "nb_dict_words";
-    fn dict_fix(from_ms: u64, to_ms: u64) -> i32 = "nb_dict_fix";
-    fn target(mut name: [u8]) -> i32 = "nb_target";
-    fn target_joins() -> i32 = "nb_target_joins";
-    fn dict_type(text: [u8]) -> i32 = "nb_type";
-    fn dict_untype() -> i32 = "nb_untype";
-    fn allow_typing() -> i32 = "nb_allow_typing";
-    fn dict_pref(what: u32) -> i32 = "nb_dict_pref";
-    fn dict_pref_set(what: u32, to: u32) -> i32 = "nb_dict_pref_set";
-    fn wait(ms: u32) -> i32 = "nb_wait";
-    fn leave() -> i32 = "nb_leave";
-    fn live_begin(at_cursor: u32) -> i32 = "nb_live_begin";
-    fn live_show() -> i32 = "nb_live_show";
-    fn live_end() -> i32 = "nb_live_end";
-    fn live_len() -> i64 = "nb_live_len";
-    fn live_get(mut buf: [u8]) -> i64 = "nb_live_get";
-    fn live_add(s: [u8]) -> i32 = "nb_live_add";
-    fn word_put(after: u64, before: u64, id: u64, s: [u8]) -> i32 = "nb_word_put";
-    fn word_mark(after: u64, id: u64, s: [u8]) -> i32 = "nb_word_mark";
-    fn word_change(id: u64, s: [u8]) -> i32 = "nb_word_change";
-    fn word_drop(id: u64) -> i32 = "nb_word_drop";
-    fn word_text(id: u64, mut buf: [u8]) -> i64 = "nb_word_text";
-    fn word_settle(id: u64, keep: u32) -> i32 = "nb_word_settle";
-    fn live_style() -> i32 = "nb_live_style";
-    fn turn(id: u64, s: [u8]) -> i32 = "nb_turn";
-    fn who_on() -> i32 = "nb_who_on";
-    fn sel() -> i32 = "nb_sel";
-    fn light(on: u32) -> i32 = "nb_light";
-    fn light_count() -> i32 = "nb_light_count";
-    fn lights_show() -> i32 = "nb_lights_show";
-    fn word_light(from: u64, to: u64) -> i32 = "nb_word_light";
-    fn parts(which: i32) -> i64 = "nb_parts";
-    fn parts_get(mut buf: [u8]) -> i64 = "nb_parts_get";
-    fn clip(s: [u8]) -> i32 = "nb_clip";
-    fn away() -> i32 = "nb_away";
-    fn source_get(note: [u8], mut buf: [u8]) -> i64 = "nb_source_get";
-    fn source_set(note: [u8], s: [u8]) -> i32 = "nb_source_set";
-    fn send(parts: [u8], title: [u8], note: [u8]) -> i32 = "nb_send";
-    fn pref_get(mut buf: [u8]) -> i64 = "nb_pref_get";
-    fn pref_set(s: [u8]) -> i32 = "nb_pref_set";
-    fn fix_start() -> i32 = "nb_fix_start";
-    fn fix_on() -> i32 = "nb_fix_on";
-    fn fix_words(terms: [u8]) -> i32 = "nb_fix_words";
-    fn fix(from_ms: u64, to_ms: u64) -> i32 = "nb_fix";
-    fn fix_stop() -> i32 = "nb_fix_stop";
-    fn audio_gone(path: [u8]) -> i32 = "nb_audio_gone";
-    fn rec_start(from: u32, path: [u8]) -> i32 = "nb_rec_start";
-    fn rec_stop() -> i32 = "nb_rec_stop";
-    fn rec_seconds() -> i32 = "nb_rec_seconds";
-    fn rec_ms() -> i32 = "nb_rec_ms";
-    fn rec_heard() -> i32 = "nb_rec_heard";
-    fn play(path: [u8], at: f32) -> i32 = "nb_play";
-    fn play_pause() -> i32 = "nb_play_pause";
-    fn play_stop() -> i32 = "nb_play_stop";
-    fn play_at() -> i32 = "nb_play_at";
-    fn play_on() -> i32 = "nb_play_on";
-    fn head(title: [u8], meta: [u8], hint: [u8]) -> i32 = "nb_head";
-    fn sel_x() -> i32 = "nb_sel_x";
-    fn sel_y() -> i32 = "nb_sel_y";
-    fn under(points: f32) -> i32 = "nb_under";
-    fn menu_record(x: f32, y: f32, kind: u32, lists: [u8]) -> i32 = "nb_menu_record";
-    fn menu_more(x: f32, y: f32, audio: u32) -> i32 = "nb_menu_more";
-    fn tray(state: u32) -> i32 = "nb_tray";
-    fn heard(path: [u8], mut buf: [u8]) -> i64 = "nb_heard";
-    fn edited(at: i64, mut buf: [u8]) -> i64 = "nb_edited";
-    fn sound_len(path: [u8]) -> i32 = "nb_sound_len";
-    fn reduce() -> i32 = "nb_reduce";
-    fn kind_get() -> i32 = "nb_kind_get";
-    fn kind_set(kind: u32) -> i32 = "nb_kind_set";
-    fn rec_level() -> i32 = "nb_rec_level";
-    fn now_ms() -> i64 = "nb_now_ms";
-    fn page_open() -> i32 = "nb_page_open";
-    fn page_x() -> f32 = "nb_page_x";
-    fn page_y() -> f32 = "nb_page_y";
-    fn page_w() -> f32 = "nb_page_w";
-    fn page_h() -> f32 = "nb_page_h";
-    fn box_x() -> f32 = "nb_box_x";
-    fn box_y() -> f32 = "nb_box_y";
-    fn box_win_id() -> i32 = "nb_box_win_id";
-    fn on_screen(x: f32, y: f32, w: f32, h: f32) -> i32 = "nb_on_screen";
-    fn default_box_x(w: f32) -> f32 = "nb_default_box_x";
-    fn default_box_y() -> f32 = "nb_default_box_y";
-    fn screen_top(x: f32, y: f32) -> f32 = "nb_screen_top";
-    fn box_pref_get() -> i32 = "nb_box_pref_get";
-    fn box_pref_x() -> f32 = "nb_box_pref_x";
-    fn box_pref_y() -> f32 = "nb_box_pref_y";
-    fn box_pref_set(out: u32, pinned: u32, has_pos: u32, x: f32, y: f32) -> i32 = "nb_box_pref_set";
-    fn cursor(kind: u32) -> i32 = "nb_cursor";
-    fn grab(box: u32, w: f32, skip_from: f32, skip_to: f32) -> i32 = "nb_grab";
-    fn menu_record_box(x: f32, y: f32, kind: u32, lists: [u8], put_back: u32) -> i32 = "nb_menu_record_box";
-    fn probe(what: u32, s: [u8]) -> i32 = "nb_probe";
-}
-
 /// What the box at the top is doing.
 @derive(Copy, Eq) pub enum Mode { Find, Rename, Trash, Audio, Send }
 
@@ -1475,34 +1357,34 @@ priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
 /// The dictate self-test: exercises hold/release, typed, undo, kept, esc, short press, today's note, and Ask.
 priv fn play_dictate(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
     match s.ticks {
-        8 => { let _ = Mac.probe(19, "1 Mail"); let _ = Mac.probe(20, "key down") }
+        8 => { let _ = Mac.probe("dictate-into", "1 Mail"); let _ = Mac.probe("event", "key down") }
         40 => {
-            let _ = Mac.probe(16, "HELD stage=${s.dict.stage is .Held} settled=${s.dict.settled_words()} | live=${s.dict.live_words()}")
-            let _ = Mac.probe(15, "SHOT dict_held")
+            let _ = Mac.probe("say", "HELD stage=${s.dict.stage is .Held} settled=${s.dict.settled_words()} | live=${s.dict.live_words()}")
+            let _ = Mac.probe("photo-box", "SHOT dict_held")
         }
-        49 => { let _ = Mac.probe(20, "key up") }
+        49 => { let _ = Mac.probe("event", "key up") }
         80 => {
             let app = match s.dict.stage { .Typed { app } => app.clone(), _ => "" }
-            let _ = Mac.probe(16, "TYPED stage=${s.dict.stage is .Typed { .. }} app=$app")
-            let _ = Mac.probe(15, "SHOT dict_typed")
+            let _ = Mac.probe("say", "TYPED stage=${s.dict.stage is .Typed { .. }} app=$app")
+            let _ = Mac.probe("photo-box", "SHOT dict_typed")
         }
         88 => {
             let _ = Mac.dict_untype()
             s.dict.dismiss()
-            let _ = Mac.probe(16, "UNDO off=${s.dict.stage is .Off}")
+            let _ = Mac.probe("say", "UNDO off=${s.dict.stage is .Off}")
         }
-        92 => { let _ = Mac.probe(19, "-1 Preview"); let _ = Mac.probe(20, "key down") }
-        115 => { let _ = Mac.probe(20, "key up") }
+        92 => { let _ = Mac.probe("dictate-into", "-1 Preview"); let _ = Mac.probe("event", "key down") }
+        115 => { let _ = Mac.probe("event", "key up") }
         147 => {
-            let _ = Mac.probe(16, "KEPT stage=${s.dict.stage is .Kept}")
-            let _ = Mac.probe(15, "SHOT dict_kept")
+            let _ = Mac.probe("say", "KEPT stage=${s.dict.stage is .Kept}")
+            let _ = Mac.probe("photo-box", "SHOT dict_kept")
         }
-        160 => { let _ = Mac.probe(20, "key down") }
-        166 => { let _ = Mac.probe(20, "key esc") }
-        168 => { let _ = Mac.probe(16, "ESC off=${s.dict.stage is .Off}") }
-        170 => { let _ = Mac.probe(20, "key down") }
-        171 => { let _ = Mac.probe(20, "key up") }
-        173 => { let _ = Mac.probe(16, "SHORT off=${s.dict.stage is .Off}") }
+        160 => { let _ = Mac.probe("event", "key down") }
+        166 => { let _ = Mac.probe("event", "key esc") }
+        168 => { let _ = Mac.probe("say", "ESC off=${s.dict.stage is .Off}") }
+        170 => { let _ = Mac.probe("event", "key down") }
+        171 => { let _ = Mac.probe("event", "key up") }
+        173 => { let _ = Mac.probe("say", "SHORT off=${s.dict.stage is .Off}") }
         175 => {
             let today = "Dictated ${stamp(2)}"
             let body = ""
@@ -1512,15 +1394,15 @@ priv fn play_dictate(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.
                 if flat.len() > 0 { flat.push("⏎") }
                 flat.push(line)
             }
-            let _ = Mac.probe(16, "TODAY name=$today body=$flat")
+            let _ = Mac.probe("say", "TODAY name=$today body=$flat")
         }
         177 => {
-            let _ = Mac.probe(19, "-2 Mail")
+            let _ = Mac.probe("dictate-into", "-2 Mail")
             deliver_dictated(mut s, "Can we see the barn before four?", Mac.now_ms().to_u64())
         }
         179 => {
-            let _ = Mac.probe(16, "ASK stage=${s.dict.stage is .Ask}")
-            let _ = Mac.probe(15, "SHOT dict_ask")
+            let _ = Mac.probe("say", "ASK stage=${s.dict.stage is .Ask}")
+            let _ = Mac.probe("photo-box", "SHOT dict_ask")
         }
         191 => { s.dict.dismiss(); cmds.quit() }
         _ => {}
@@ -1529,7 +1411,7 @@ priv fn play_dictate(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.
 
 /// The self-test: types into the real window and prints what is on the page. Uses BLOODBOOK_DIR only.
 priv fn say(s: State, what: str) needs { Mac } {
-    let _ = Mac.probe(3, "$what | query=${s.query} open=${s.open} hits=${s.hits.len()} | ${s.note}")
+    let _ = Mac.probe("state", "$what | query=${s.query} open=${s.open} hits=${s.hits.len()} | ${s.note}")
 }
 
 /// The voice self-test. BLOODBOOK_TEST_WAV stands in for the microphone and the Mac's sound.
@@ -1538,17 +1420,17 @@ priv fn play_who(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs }
     match s.ticks {
         8 => record(mut s, if s.calls { .Call } else { .Listen })
         150 | 249 | 350 | 450 | 559 => say(s, "at ${s.seconds} s, voices known to ${s.known / 1000} s, ${s.live.past.len()} uncorrected, ${s.owed.len()} unlabeled")
-        250 => { let _ = Mac.probe(7, "Speaker 1>First Person") }
+        250 => { let _ = Mac.probe("name-everywhere", "Speaker 1>First Person") }
         300 => { catch_now(mut s); say(s, "caught") }
         560 => { let _ = Mac.rec_stop(); s.recording = false }
         600 => say(s, "finished rec=${s.rec}")
-        601 => { let _ = Mac.probe(9, "Speaker 2") }
-        610 => { let _ = Mac.probe(0, "Ann") }
-        625 => { let _ = Mac.probe(1, "return") }
+        601 => { let _ = Mac.probe("name-by-typing", "Speaker 2") }
+        610 => { let _ = Mac.probe("type", "Ann") }
+        625 => { let _ = Mac.probe("key", "return") }
         635 => say(s, "named by typing")
-        636 => { let _ = Mac.probe(8, "Ann>First Person") }
+        636 => { let _ = Mac.probe("name-passage", "Ann>First Person") }
         640 => say(s, "one passage changed")
-        641 => { let _ = Mac.probe(9, "First Person") }
+        641 => { let _ = Mac.probe("name-by-typing", "First Person") }
         660 => cmds.quit()
         _ => {}
     }
@@ -1558,20 +1440,20 @@ priv fn play_who(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs }
 priv fn play_marks(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
     match s.ticks {
         8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } } }
-        9 => { let _ = Mac.probe(11, "keep the neg>shape comes") }
+        9 => { let _ = Mac.probe("select-between", "keep the neg>shape comes") }
         10 => { say(s, "sel=${Mac.sel()}"); mac_event(mut s, "light"); say(s, "one") }
-        11 => { let _ = Mac.probe(11, "from and you>first"); mac_event(mut s, "light"); say(s, "joined") }
-        12 => { let _ = Mac.probe(11, "does everything?>Not everything"); mac_event(mut s, "light"); say(s, "two people, ${Mac.light_count()} highlights") }
-        13 => { take_quote(mut s, false, 0); take_quote(mut s, false, 1); let _ = Mac.probe(10, "Bring>first") }
+        11 => { let _ = Mac.probe("select-between", "from and you>first"); mac_event(mut s, "light"); say(s, "joined") }
+        12 => { let _ = Mac.probe("select-between", "does everything?>Not everything"); mac_event(mut s, "light"); say(s, "two people, ${Mac.light_count()} highlights") }
+        13 => { take_quote(mut s, false, 0); take_quote(mut s, false, 1); let _ = Mac.probe("copy-between", "Bring>first") }
         14 => { let _ = Mac.lights_show() }
-        24 => { let _ = Mac.probe(12, "") }
+        24 => { let _ = Mac.probe("unselect", "") }
         25 => take_quote(mut s, true, 0)
         27 => say(s, "asking: ${s.field.value} | ${s.note}")
-        28 => { let _ = Mac.probe(0, "young men") }
-        32 => { let _ = Mac.probe(1, "return") }
+        28 => { let _ = Mac.probe("type", "young men") }
+        32 => { let _ = Mac.probe("key", "return") }
         38 => { say(s, "sent: ${s.note}"); take_quote(mut s, true, 1); s.field.set("A New Source"); enter(mut s) }
         43 => { say(s, "sent: ${s.note}"); take_quote(mut s, true, 1); s.field.set("How To"); enter(mut s) }
-        48 => { say(s, "sent: ${s.note}"); let _ = Mac.probe(6, "neg close"); let _ = Mac.light(0); say(s, "cleared, ${Mac.light_count()} left") }
+        48 => { say(s, "sent: ${s.note}"); let _ = Mac.probe("cursor-after", "neg close"); let _ = Mac.light(0); say(s, "cleared, ${Mac.light_count()} left") }
         52 => cmds.quit()
         _ => {}
     }
@@ -1586,9 +1468,9 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
     match s.ticks {
         8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } }; say(s, "SHOT ready") }
         26 => { s.hover = 2; say(s, "SHOT hover") }
-        44 => { s.hover = 0 - 1; let _ = Mac.probe(11, "keep the neg>shape comes"); s.sel = 1; s.sel_x = 250; s.sel_y = 435; say(s, "SHOT selected") }
+        44 => { s.hover = 0 - 1; let _ = Mac.probe("select-between", "keep the neg>shape comes"); s.sel = 1; s.sel_x = 250; s.sel_y = 435; say(s, "SHOT selected") }
         62 => { s.sel = 0; s.sel_x = 0 - 1; s.sel_y = 0 - 1; let _ = Mac.lights_show(); say(s, "SHOT highlights") }
-        80 => { let _ = Mac.probe(12, ""); step(mut s, true); say(s, "SHOT written") }
+        80 => { let _ = Mac.probe("unselect", ""); step(mut s, true); say(s, "SHOT written") }
         98 => {
             s.query = "the"
             s.field.set("the")
@@ -1620,22 +1502,22 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
         188 => { s.recording = false; s.playing = true; s.at = 65; s.sound_len = 840; s.dark = false; let _ = Mac.theme(0); say(s, "SHOT playing_light") }
         206 => { s.playing = false; s.at = 0 - 1; s.dark = true; let _ = Mac.theme(1) }
         // Drags the capsule out by its Listen button, which must not start listening, then puts it back and takes it out again.
-        210 => { let _ = Mac.probe(17, "down 390,676") }
-        212 => { let _ = Mac.probe(17, "move 420,640") }
-        213 => { let _ = Mac.probe(17, "move 700,500") }
-        216 => { let _ = Mac.probe(17, "up 700,500") }
-        219 => { let _ = Mac.probe(16, "OUT out=${s.out} listening=${s.recording} box=${Mac.box_x().to_i64()},${Mac.box_y().to_i64()} page=${Mac.page_x().to_i64()},${Mac.page_y().to_i64()}"); let _ = Mac.probe(15, "SHOT out_idle") }
-        232 => { let _ = Mac.probe(14, "down 100,24") }
-        234 => { let _ = Mac.probe(14, "move ${Mac.page_x() + 380.0 - Mac.box_x()},${48.0 - (Mac.page_y() + 60.0 - Mac.box_y())}") }
-        236 => { let _ = Mac.probe(16, "OVER landing=${s.landing} out=${s.out}") }
-        237 => { let _ = Mac.probe(14, "up 100,24") }
-        240 => { let _ = Mac.probe(16, "BACK out=${s.out}") }
-        242 => { let _ = Mac.probe(17, "down 280,676") }
-        243 => { let _ = Mac.probe(17, "up 280,676") }
-        245 => { let _ = Mac.probe(16, "CLICK playing=${s.playing} out=${s.out}"); let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
-        246 => { let _ = Mac.probe(17, "down 390,676") }
-        247 => { let _ = Mac.probe(17, "move 600,300") }
-        248 => { let _ = Mac.probe(17, "up 600,300") }
+        210 => { let _ = Mac.probe("mouse", "down 390,676") }
+        212 => { let _ = Mac.probe("mouse", "move 420,640") }
+        213 => { let _ = Mac.probe("mouse", "move 700,500") }
+        216 => { let _ = Mac.probe("mouse", "up 700,500") }
+        219 => { let _ = Mac.probe("say", "OUT out=${s.out} listening=${s.recording} box=${Mac.box_x().to_i64()},${Mac.box_y().to_i64()} page=${Mac.page_x().to_i64()},${Mac.page_y().to_i64()}"); let _ = Mac.probe("photo-box", "SHOT out_idle") }
+        232 => { let _ = Mac.probe("mouse-on-box", "down 100,24") }
+        234 => { let _ = Mac.probe("mouse-on-box", "move ${Mac.page_x() + 380.0 - Mac.box_x()},${48.0 - (Mac.page_y() + 60.0 - Mac.box_y())}") }
+        236 => { let _ = Mac.probe("say", "OVER landing=${s.landing} out=${s.out}") }
+        237 => { let _ = Mac.probe("mouse-on-box", "up 100,24") }
+        240 => { let _ = Mac.probe("say", "BACK out=${s.out}") }
+        242 => { let _ = Mac.probe("mouse", "down 280,676") }
+        243 => { let _ = Mac.probe("mouse", "up 280,676") }
+        245 => { let _ = Mac.probe("say", "CLICK playing=${s.playing} out=${s.out}"); let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
+        246 => { let _ = Mac.probe("mouse", "down 390,676") }
+        247 => { let _ = Mac.probe("mouse", "move 600,300") }
+        248 => { let _ = Mac.probe("mouse", "up 600,300") }
         250 => {
             s.recording = true
             s.kind = .Listen
@@ -1646,12 +1528,12 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
             s.live_line = "Right, and if the lamp starts to"
             sync_box_words(mut s)
         }
-        258 => { let _ = Mac.probe(15, "SHOT out_listening_closed") }
+        258 => { let _ = Mac.probe("photo-box", "SHOT out_listening_closed") }
         276 => {
             s.words_pinned = true
             sync_box_words(mut s)
         }
-        304 => { let _ = Mac.probe(15, "SHOT out_listening_pinned") }
+        304 => { let _ = Mac.probe("photo-box", "SHOT out_listening_pinned") }
         322 => {
             s.recording = false
             s.words_pinned = false
@@ -1662,22 +1544,22 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
         345 => { say(s, "SHOT landing") }
         420 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } } }
         424 => { s.playing = false; s.at = 0; s.sound_len = 840 }
-        426 => { let _ = Mac.probe(17, "down 220,676"); let _ = Mac.probe(17, "move 300,676"); let _ = Mac.probe(17, "move 330,676"); let _ = Mac.probe(17, "up 330,676") }
-        429 => { let _ = Mac.probe(16, "BAR at=${s.at} of ${s.sound_len} out=${s.out}"); let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
-        431 => { let _ = Mac.probe(18, "") }
-        432 => { let _ = Mac.probe(18, "Rename") }
-        435 => { let _ = Mac.probe(16, "RENAME mode=${s.mode is .Rename} box=${s.field.value}"); let _ = Mac.probe(1, "escape") }
-        438 => { let _ = Mac.probe(18, "Move to Trash") }
-        441 => { let _ = Mac.probe(16, "TRASH asks=${s.mode is .Trash}"); let _ = Mac.probe(1, "escape") }
-        444 => { let _ = Mac.probe(18, "Delete audio") }
-        447 => { let _ = Mac.probe(16, "AUDIO asks=${s.mode is .Audio} still=${s.audio.len() > 0}"); let _ = Mac.probe(1, "escape") }
+        426 => { let _ = Mac.probe("mouse", "down 220,676"); let _ = Mac.probe("mouse", "move 300,676"); let _ = Mac.probe("mouse", "move 330,676"); let _ = Mac.probe("mouse", "up 330,676") }
+        429 => { let _ = Mac.probe("say", "BAR at=${s.at} of ${s.sound_len} out=${s.out}"); let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
+        431 => { let _ = Mac.probe("menu", "") }
+        432 => { let _ = Mac.probe("menu", "Rename") }
+        435 => { let _ = Mac.probe("say", "RENAME mode=${s.mode is .Rename} box=${s.field.value}"); let _ = Mac.probe("key", "escape") }
+        438 => { let _ = Mac.probe("menu", "Move to Trash") }
+        441 => { let _ = Mac.probe("say", "TRASH asks=${s.mode is .Trash}"); let _ = Mac.probe("key", "escape") }
+        444 => { let _ = Mac.probe("menu", "Delete audio") }
+        447 => { let _ = Mac.probe("say", "AUDIO asks=${s.mode is .Audio} still=${s.audio.len() > 0}"); let _ = Mac.probe("key", "escape") }
         450 => { s.recording = true; s.kind = .Listen; s.seconds = 5; s.out = true; s.settled_line = "Words to see on hover."; ensure_box_pos(mut s) }
-        454 => { let _ = Mac.probe(16, "HOVER before=${s.box_h.to_i64()}"); let _ = Mac.probe(14, "over 200,24") }
-        490 => { let _ = Mac.probe(16, "HOVER open=${s.box_h.to_i64()}"); let _ = Mac.probe(14, "over -1,-1") }
-        530 => { let _ = Mac.probe(16, "HOVER left=${s.box_h.to_i64()}"); let _ = Mac.probe(18, "") }
-        532 => { let _ = Mac.probe(14, "down 303,${s.box_h - 24.0}"); let _ = Mac.probe(14, "up 303,${s.box_h - 24.0}") }
-        570 => { let _ = Mac.probe(16, "CARET pinned=${s.words_pinned} open=${s.box_h.to_i64()}"); let _ = Mac.probe(14, "down 303,${s.box_h - 24.0}"); let _ = Mac.probe(14, "up 303,${s.box_h - 24.0}") }
-        610 => { let _ = Mac.probe(16, "CARET again pinned=${s.words_pinned} open=${s.box_h.to_i64()}"); s.recording = false; s.out = false; cmds.quit() }
+        454 => { let _ = Mac.probe("say", "HOVER before=${s.box_h.to_i64()}"); let _ = Mac.probe("mouse-on-box", "over 200,24") }
+        490 => { let _ = Mac.probe("say", "HOVER open=${s.box_h.to_i64()}"); let _ = Mac.probe("mouse-on-box", "over -1,-1") }
+        530 => { let _ = Mac.probe("say", "HOVER left=${s.box_h.to_i64()}"); let _ = Mac.probe("menu", "") }
+        532 => { let _ = Mac.probe("mouse-on-box", "down 303,${s.box_h - 24.0}"); let _ = Mac.probe("mouse-on-box", "up 303,${s.box_h - 24.0}") }
+        570 => { let _ = Mac.probe("say", "CARET pinned=${s.words_pinned} open=${s.box_h.to_i64()}"); let _ = Mac.probe("mouse-on-box", "down 303,${s.box_h - 24.0}"); let _ = Mac.probe("mouse-on-box", "up 303,${s.box_h - 24.0}") }
+        610 => { let _ = Mac.probe("say", "CARET again pinned=${s.words_pinned} open=${s.box_h.to_i64()}"); s.recording = false; s.out = false; cmds.quit() }
         365 => { s.dragging_box = false; s.landing = false; s.out = false; cmds.quit() }
         _ => {}
     }
@@ -1687,14 +1569,14 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
 priv fn play_names(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
     match s.ticks {
         8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } } }
-        10 => { let _ = Mac.probe(10, "window>everything"); let _ = Mac.probe(10, "light>first"); let _ = Mac.probe(10, "plain>line") }
-        12 => { let _ = Mac.probe(9, "Speaker 2") }
-        20 => { let _ = Mac.probe(0, "Ann") }
-        25 => { let _ = Mac.probe(1, "return") }
+        10 => { let _ = Mac.probe("copy-between", "window>everything"); let _ = Mac.probe("copy-between", "light>first"); let _ = Mac.probe("copy-between", "plain>line") }
+        12 => { let _ = Mac.probe("name-by-typing", "Speaker 2") }
+        20 => { let _ = Mac.probe("type", "Ann") }
+        25 => { let _ = Mac.probe("key", "return") }
         30 => say(s, "named by typing")
-        51 => { let _ = Mac.probe(8, "Ann>Speaker 1") }
+        51 => { let _ = Mac.probe("name-passage", "Ann>Speaker 1") }
         53 => say(s, "one passage changed")
-        54 => { let _ = Mac.probe(7, "Speaker 1>Ann") }
+        54 => { let _ = Mac.probe("name-everywhere", "Speaker 1>Ann") }
         56 => say(s, "merged")
         60 => cmds.quit()
         _ => {}
@@ -1711,21 +1593,21 @@ priv fn play_voice(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs
             }
         }
         60 => say(s, "six seconds in")
-        61 => { let _ = Mac.probe(4, "fantasies>daydreams") }
+        61 => { let _ = Mac.probe("replace-word", "fantasies>daydreams") }
         90 => { say(s, "edited"); step(mut s, true); step(mut s, true) }
         93 => say(s, "on another note")
         130 => { let r = s.rec.clone(); for i in 0u64..s.notes.len() { if s.notes[i].name == r { turn_to(mut s, .Some(i)); break } } }
         132 => say(s, "back on the live note")
         260 => { say(s, "before stop"); let _ = Mac.rec_stop(); s.recording = false }
         285 => say(s, "finished, audio=${s.audio} rec=${s.rec}")
-        286 => { let _ = Mac.probe(5, "[0:0") }
+        286 => { let _ = Mac.probe("click-time", "[0:0") }
         300 => say(s, "clicked the mark: at=${Mac.play_at()} on=${Mac.play_on()} | ${s.note}")
         301 => { let _ = Mac.play_pause() }
         302 => { s.mode = .Audio; s.to_box = true }
-        305 => { let _ = Mac.probe(1, "return") }
+        305 => { let _ = Mac.probe("key", "return") }
         310 => say(s, "deleted the audio, audio=${s.audio}")
         311 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Attention as a budget" { turn_to(mut s, .Some(i)); break } } }
-        312 => { let _ = Mac.focus(1); let _ = Mac.probe(6, "attention"); record(mut s, .Speak) }
+        312 => { let _ = Mac.focus(1); let _ = Mac.probe("cursor-after", "attention"); record(mut s, .Speak) }
         380 => { let _ = Mac.rec_stop(); s.recording = false }
         400 => say(s, "spoke in the middle, audio=${s.audio}")
         404 => cmds.quit()
@@ -1737,45 +1619,45 @@ priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
     let at = s.ticks
     match at {
         8 => say(s, "start")
-        10 => { let _ = Mac.probe(0, "win") }
+        10 => { let _ = Mac.probe("type", "win") }
         14 => say(s, "typed win")
-        15 => { let _ = Mac.probe(1, "return") }
-        18 => { let _ = Mac.probe(0, " Extra words.") }
+        15 => { let _ = Mac.probe("key", "return") }
+        18 => { let _ = Mac.probe("type", " Extra words.") }
         26 => say(s, "edited the page")
-        27 => { let _ = Mac.probe(2, "l") }
+        27 => { let _ = Mac.probe("command", "l") }
         30 => say(s, "back to the box")
-        31 => { let _ = Mac.probe(0, "x") }
+        31 => { let _ = Mac.probe("type", "x") }
         32 => say(s, "typed over the old search")
-        33 => { let _ = Mac.probe(1, "escape") }
-        34 => { let _ = Mac.probe(1, "down") }
-        36 => { let _ = Mac.probe(1, "down") }
+        33 => { let _ = Mac.probe("key", "escape") }
+        34 => { let _ = Mac.probe("key", "down") }
+        36 => { let _ = Mac.probe("key", "down") }
         39 => say(s, "two downs")
-        40 => { let _ = Mac.probe(1, "escape") }
-        42 => { let _ = Mac.probe(0, "Brand new idea") }
+        40 => { let _ = Mac.probe("key", "escape") }
+        42 => { let _ = Mac.probe("type", "Brand new idea") }
         47 => say(s, "no match")
-        48 => { let _ = Mac.probe(1, "return") }
-        51 => { let _ = Mac.probe(0, "first line") }
+        48 => { let _ = Mac.probe("key", "return") }
+        51 => { let _ = Mac.probe("type", "first line") }
         59 => say(s, "new note")
-        60 => { let _ = Mac.probe(2, "r") }
-        63 => { let _ = Mac.probe(0, " two") }
-        66 => { let _ = Mac.probe(1, "return") }
+        60 => { let _ = Mac.probe("command", "r") }
+        63 => { let _ = Mac.probe("type", " two") }
+        66 => { let _ = Mac.probe("key", "return") }
         70 => say(s, "renamed")
-        71 => { let _ = Mac.probe(2, "\x7f") }
+        71 => { let _ = Mac.probe("command", "\x7f") }
         74 => say(s, "asked to trash")
-        75 => { let _ = Mac.probe(1, "escape") }
+        75 => { let _ = Mac.probe("key", "escape") }
         79 => say(s, "kept it")
-        80 => { let _ = Mac.probe(2, "\x7f") }
-        83 => { let _ = Mac.probe(1, "escape") }
+        80 => { let _ = Mac.probe("command", "\x7f") }
+        83 => { let _ = Mac.probe("key", "escape") }
         87 => say(s, "asked again and kept it")
-        88 => { let _ = Mac.probe(0, "zz") }
+        88 => { let _ = Mac.probe("type", "zz") }
         91 => say(s, "typing again")
-        92 => { let _ = Mac.probe(1, "escape") }
-        94 => { let _ = Mac.probe(2, "j") }
-        96 => { let _ = Mac.probe(2, "j") }
+        92 => { let _ = Mac.probe("key", "escape") }
+        94 => { let _ = Mac.probe("command", "j") }
+        96 => { let _ = Mac.probe("command", "j") }
         98 => say(s, "two command-J from the box")
-        99 => { let _ = Mac.probe(2, "r") }
-        102 => { let _ = Mac.probe(0, " B") }
-        105 => { let _ = Mac.probe(1, "return") }
+        99 => { let _ = Mac.probe("command", "r") }
+        102 => { let _ = Mac.probe("type", " B") }
+        105 => { let _ = Mac.probe("key", "return") }
         108 => say(s, "renamed from the box")
         110 => cmds.quit()
         _ => {}
