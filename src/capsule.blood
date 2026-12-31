@@ -2,6 +2,14 @@
 /// The window capsule and the floating box share `draw_controls` for every capsule state.
 namespace notebook
 
+/// Dragging the capsule more than 6 pt pulls it off the window into the floating box.
+pub const TEAR_DIST: f32 = 6.0
+pub const BOX_H_CLOSED: f32 = 48.0
+pub const BOX_H_OPEN: f32 = 108.0
+pub const BOX_WORDS_OPEN_MS: u64 = 150u64
+pub const BOX_WORDS_CLOSE_MS: u64 = 400u64
+pub const BOX_GROW_MS: u64 = 240u64
+
 /// Target width of the capsule for the current state, matching the approved mockup.
 pub fn capsule_width(recording: bool, speaking: bool, finishing: bool, playing: bool, has_audio: bool) -> f32 {
     if recording {
@@ -15,6 +23,159 @@ pub fn capsule_width(recording: bool, speaking: bool, finishing: bool, playing: 
     } else {
         188.0
     }
+}
+
+/// Target width of the floating box for the current state.
+pub fn box_width(recording: bool, speaking: bool, finishing: bool, playing: bool, has_audio: bool) -> f32 {
+    if recording {
+        500.0
+    } else {
+        capsule_width(false, speaking, finishing, playing, has_audio)
+    }
+}
+
+/// Whether a pointer move from the press point is far enough (> 6 pt) to tear the capsule away.
+pub fn tear_ready(dx: f32, dy: f32) -> bool {
+    dx * dx + dy * dy > TEAR_DIST * TEAR_DIST
+}
+
+priv fn clamp_pull(v: f32) -> f32 {
+    if v > TEAR_DIST { TEAR_DIST } else if v < 0.0 - TEAR_DIST { 0.0 - TEAR_DIST } else { v }
+}
+
+/// Short damped pull offset while pressing and moving up to `TEAR_DIST`. Zero under reduce motion.
+pub fn pull_offset(dx: f32, dy: f32, reduced: bool) -> (f32, f32) {
+    if reduced { return (0.0, 0.0) }
+    (clamp_pull(dx) * 0.45, clamp_pull(dy) * 0.45)
+}
+
+/// Whether the floating box should be visible: either torn out by hand, or auto-shown while away and listening.
+pub fn box_visible(out: bool, box_pref: bool, recording: bool, speaking: bool, away: bool) -> bool {
+    if out { true } else { box_pref && recording && !speaking && away }
+}
+
+/// Whether the bottom capsule is shown inside the Notebook window.
+pub fn capsule_visible(out: bool) -> bool { !out }
+
+/// Room kept clear at the end of the page under the capsule (or normal margin when out).
+pub fn page_under(out: bool) -> f32 { if out { 20.0 } else { 88.0 } }
+
+/// Whether the floating box's center is over the lower landing zone of the Notebook window (AppKit bottom-up screen coords).
+pub fn over_landing(box_cx: f32, box_cy: f32, win_x: f32, win_y: f32, win_w: f32, win_h: f32, win_vis: bool) -> bool {
+    if !win_vis || win_w <= 0.0 || win_h <= 0.0 { return false }
+    let zone_h = if win_h * 0.30 < 160.0 { win_h * 0.30 } else { 160.0 }
+    box_cx >= win_x && box_cx <= win_x + win_w && box_cy >= win_y - 24.0 && box_cy <= win_y + zone_h
+}
+
+/// Whether live words should be open in the floating box right now.
+pub fn words_step(
+    recording: bool,
+    pinned: bool,
+    hovering: bool,
+    hover_open: bool,
+    hover_since_ms: u64,
+    left_since_ms: u64,
+    now_ms: u64,
+) -> bool {
+    if !recording { return false }
+    if pinned { return true }
+    if hovering {
+        if hover_open { true } else { now_ms >= hover_since_ms + BOX_WORDS_OPEN_MS }
+    } else {
+        if !hover_open { false } else { now_ms < left_since_ms + BOX_WORDS_CLOSE_MS }
+    }
+}
+
+/// Whether the floating box should grow downward instead of upward (near the top of a screen).
+pub fn box_grow_down(anchor_y: f32, open_h: f32, screen_top: f32) -> bool {
+    screen_top > 0.0 && anchor_y + open_h > screen_top - 8.0
+}
+
+/// Screen bottom-Y origin for the floating box at animated height `cur_h`, keeping the controls stationary.
+pub fn box_origin_y(anchor_y: f32, cur_h: f32, grow_down: bool) -> f32 {
+    if grow_down { anchor_y + BOX_H_CLOSED - cur_h } else { anchor_y }
+}
+
+/// Smooth ease-out height interpolation over `duration_ms`; snaps immediately under reduce motion.
+pub fn anim_height(from: f32, to: f32, elapsed_ms: u64, duration_ms: u64, reduced: bool) -> f32 {
+    if reduced || from == to || duration_ms == 0 || elapsed_ms >= duration_ms { return to }
+    let t = elapsed_ms.to_f32() / duration_ms.to_f32()
+    let inv = 1.0 - t
+    let e = 1.0 - inv * inv * inv
+    from + (to - from) * e
+}
+
+/// One wrapped line of live words, split into settled (strong) and still-changing (muted) runs.
+pub struct WordLine {
+    pub settled: str
+    pub live: str
+}
+
+/// Splits `s` on ASCII spaces, skipping empty segments. UTF-8 safe.
+pub fn split_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && (s.byte(i) == 32u8 || s.byte(i) == 10u8 || s.byte(i) == 13u8 || s.byte(i) == 9u8) { i += 1 }
+        let start = i
+        while i < n && s.byte(i) != 32u8 && s.byte(i) != 10u8 && s.byte(i) != 13u8 && s.byte(i) != 9u8 { i += 1 }
+        if i > start { out.push(s[start..i].clone()) }
+    }
+    out
+}
+
+/// Wraps settled and live words into one flowing paragraph and returns at most the last `max_lines` lines.
+pub fn pack_lines(
+    settled_words: Vec<str>,
+    live_words: Vec<str>,
+    settled_w: Vec<f32>,
+    live_w: Vec<f32>,
+    space_w: f32,
+    max_w: f32,
+    max_lines: u64,
+) -> Vec<WordLine> {
+    let all: Vec<WordLine> = []
+    let cur_s = ""
+    let cur_l = ""
+    let cur_w: f32 = 0.0
+    for i in 0u64..settled_words.len() {
+        let w = if i < settled_w.len() { settled_w[i] } else { 0.0 }
+        let has = cur_s.len() > 0
+        if has && cur_w + space_w + w > max_w {
+            all.push(WordLine { settled: cur_s.clone(), live: "" })
+            cur_s = settled_words[i].clone()
+            cur_w = w
+        } else {
+            if has { cur_s.push(" "); cur_w += space_w }
+            cur_s.push(settled_words[i])
+            cur_w += w
+        }
+    }
+    for i in 0u64..live_words.len() {
+        let w = if i < live_w.len() { live_w[i] } else { 0.0 }
+        let has = cur_s.len() > 0 || cur_l.len() > 0
+        if has && cur_w + space_w + w > max_w {
+            all.push(WordLine { settled: cur_s.clone(), live: cur_l.clone() })
+            cur_s = ""
+            cur_l = live_words[i].clone()
+            cur_w = w
+        } else {
+            if has { cur_l.push(" "); cur_w += space_w }
+            cur_l.push(live_words[i])
+            cur_w += w
+        }
+    }
+    if cur_s.len() > 0 || cur_l.len() > 0 {
+        all.push(WordLine { settled: cur_s, live: cur_l })
+    }
+    if max_lines == 0 || all.len() <= max_lines { return all }
+    let kept: Vec<WordLine> = []
+    let start = all.len() - max_lines
+    for i in start..all.len() {
+        kept.push(WordLine { settled: all[i].settled.clone(), live: all[i].live.clone() })
+    }
+    kept
 }
 
 /// Label for the recording kind.

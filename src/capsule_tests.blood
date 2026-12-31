@@ -1,0 +1,102 @@
+namespace notebook
+
+test "tear_ready requires moving strictly more than 6 pt" {
+    assert !tear_ready(0.0, 0.0)
+    assert !tear_ready(6.0, 0.0)
+    assert !tear_ready(0.0, 0.0 - 6.0)
+    assert !tear_ready(4.0, 4.0)
+    assert tear_ready(6.1, 0.0)
+    assert tear_ready(0.0, 0.0 - 6.1)
+    assert tear_ready(4.5, 4.5)
+}
+
+test "pull_offset damps motion and snaps to zero under reduce motion" {
+    let (px, py) = pull_offset(4.0, 0.0 - 6.0, false)
+    assert px > 1.7 && px < 1.9
+    assert py < 0.0 - 2.6 && py > 0.0 - 2.8
+    let (rx, ry) = pull_offset(4.0, 0.0 - 6.0, true)
+    assert rx == 0.0 && ry == 0.0
+}
+
+test "box_visible, capsule_visible and page_under keep one control at a time" {
+    // Normal in-window state
+    assert !box_visible(false, true, false, false, false)
+    assert capsule_visible(false)
+    assert page_under(false) == 88.0
+
+    // Auto-away while listening keeps working when not torn out
+    assert box_visible(false, true, true, false, true)
+    assert !box_visible(false, false, true, false, true)
+    assert !box_visible(false, true, true, true, true)
+
+    // Torn out: box is always shown (even idle or speaking or when Notebook is active), capsule hidden
+    assert box_visible(true, false, false, false, false)
+    assert box_visible(true, false, true, true, false)
+    assert !capsule_visible(true)
+    assert page_under(true) == 20.0
+}
+
+test "over_landing detects lower part of visible Notebook window only" {
+    // Window at (100, 100), 760 x 720
+    assert over_landing(480.0, 140.0, 100.0, 100.0, 760.0, 720.0, true)
+    assert over_landing(480.0, 80.0, 100.0, 100.0, 760.0, 720.0, true)
+    // Upper part of window does not trigger landing
+    assert !over_landing(480.0, 400.0, 100.0, 100.0, 760.0, 720.0, true)
+    // Outside horizontally
+    assert !over_landing(50.0, 140.0, 100.0, 100.0, 760.0, 720.0, true)
+    // Hidden window never lands
+    assert !over_landing(480.0, 140.0, 100.0, 100.0, 760.0, 720.0, false)
+}
+
+test "words_step handles 0.15s hover delay, 0.4s leave delay, pin, and idle" {
+    // Idle never opens words, even if pinned or hovering
+    assert !words_step(false, true, true, true, 0u64, 0u64, 1000u64)
+
+    // Pinned always opens while recording
+    assert words_step(true, true, false, false, 0u64, 0u64, 1000u64)
+
+    // Hovering opens after 150 ms
+    assert !words_step(true, false, true, false, 1000u64, 0u64, 1100u64)
+    assert words_step(true, false, true, false, 1000u64, 0u64, 1150u64)
+
+    // Leaving keeps words open for 400 ms, then closes
+    assert words_step(true, false, false, true, 0u64, 2000u64, 2399u64)
+    assert !words_step(true, false, false, true, 0u64, 2000u64, 2400u64)
+}
+
+test "box_grow_down, box_origin_y and anim_height anchor controls and honor reduce motion" {
+    // Normal screen position grows upward: bottom edge stays fixed
+    assert !box_grow_down(200.0, BOX_H_OPEN, 900.0)
+    assert box_origin_y(200.0, 78.0, false) == 200.0
+
+    // Near top of screen grows downward: top edge (anchor + 48) stays fixed
+    assert box_grow_down(820.0, BOX_H_OPEN, 900.0)
+    assert box_origin_y(820.0, BOX_H_OPEN, true) == 820.0 + BOX_H_CLOSED - BOX_H_OPEN
+
+    // Animation eases smoothly and snaps under reduce motion
+    let mid = anim_height(BOX_H_CLOSED, BOX_H_OPEN, 120u64, BOX_GROW_MS, false)
+    assert mid > BOX_H_CLOSED && mid < BOX_H_OPEN
+    assert anim_height(BOX_H_CLOSED, BOX_H_OPEN, 240u64, BOX_GROW_MS, false) == BOX_H_OPEN
+    assert anim_height(BOX_H_CLOSED, BOX_H_OPEN, 10u64, BOX_GROW_MS, true) == BOX_H_OPEN
+}
+
+test "pack_lines wraps settled and live text as one paragraph and keeps newest two lines" {
+    let sw = split_words("Café “north light” ☕️ is")
+    let lw = split_words("primary and the lamp only helps")
+    assert sw.len() == 5
+    assert lw.len() == 6
+    // Give each word width 30, space 5, max_w 100 -> 2-3 words per line, keep last 2 lines
+    let sw_w: Vec<f32> = [30.0, 30.0, 30.0, 30.0, 30.0]
+    let lw_w: Vec<f32> = [30.0, 30.0, 30.0, 30.0, 30.0, 30.0]
+    let lines = pack_lines(sw, lw, sw_w, lw_w, 5.0, 100.0, 2u64)
+    assert lines.len() == 2
+    assert lines[1].live.contains("helps")
+
+    // Transition from settled to live on the same line
+    let sw2 = split_words("Window light")
+    let lw2 = split_words("helps here")
+    let lines2 = pack_lines(sw2, lw2, [40.0, 40.0], [40.0, 40.0], 5.0, 200.0, 2u64)
+    assert lines2.len() == 1
+    assert lines2[0].settled == "Window light"
+    assert lines2[0].live == " helps here"
+}
