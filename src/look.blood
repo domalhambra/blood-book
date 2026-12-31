@@ -1,0 +1,336 @@
+/// Colors, sizes, speeds and small drawing helpers for the window, capsule and floating box.
+/// Never uses `ui.Theme.dark()` or `ui.Theme.light()`; every color comes from the approved mockup.
+namespace notebook
+
+/// Layout sizes in logical points.
+pub const STRIP: f32 = 38.0
+pub const BOX: f32 = 46.0
+pub const ROW: f32 = 28.0
+pub const ROWS: u64 = 7
+pub const LIST_GAP: f32 = 8.0
+pub const TOP_H: f32 = STRIP + BOX + ROW * 7.0 + LIST_GAP + 1.0
+
+/// Three speeds only: 0.08 s hover, 0.16 s selection and menus, 0.24 s size changes.
+pub const FAST: ui.motion.Token = ui.motion.Token {
+    enter: ui.motion.Spring { duration: 0.08, bounce: 0.0 }
+    exit: ui.motion.Spring { duration: 0.08, bounce: 0.0 }
+}
+pub const SLIDE: ui.motion.Token = ui.motion.Token {
+    enter: ui.motion.Spring { duration: 0.16, bounce: 0.0 }
+    exit: ui.motion.Spring { duration: 0.16, bounce: 0.0 }
+}
+pub const GROW: ui.motion.Token = ui.motion.Token {
+    enter: ui.motion.Spring { duration: 0.24, bounce: 0.12 }
+    exit: ui.motion.Spring { duration: 0.24, bounce: 0.0 }
+}
+
+/// Shadow parameters for raised surfaces (capsule, selection bar, floating box).
+pub const SHADOW_BLUR: f32 = 16.0
+pub const SHADOW_DY: f32 = 10.0
+
+/// The complete palette for dark or light mode.
+@derive(Copy)
+pub struct Look {
+    pub dark: bool
+    pub page: ui.Color
+    pub raised: ui.Color
+    pub ink: ui.Color
+    pub on_ink: ui.Color
+    pub mute: ui.Color
+    pub line: ui.Color
+    pub hov: ui.Color
+    pub on: ui.Color
+    pub raised_hov: ui.Color
+    pub raised_on: ui.Color
+    pub edge: ui.Color
+    pub red: ui.Color
+    pub yellow: ui.Color
+    pub shadow_alpha: f32
+}
+
+pub fn Look.dark() -> Look {
+    let page = ui.Color.from_rgb(0x1b1b1du32, 1.0)
+    let raised = ui.Color.from_rgb(0x2c2c30u32, 1.0)
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    Look {
+        dark: true
+        page
+        raised
+        ink: ui.Color.from_rgb(0xf3f3f4u32, 1.0)
+        on_ink: page
+        mute: ui.Color.from_rgb(0xa6a6acu32, 1.0)
+        line: ui.Color.over_srgb(page, white, 0.10)
+        hov: ui.Color.over_srgb(page, white, 0.06)
+        on: ui.Color.over_srgb(page, white, 0.12)
+        raised_hov: ui.Color.over_srgb(raised, white, 0.06)
+        raised_on: ui.Color.over_srgb(raised, white, 0.12)
+        edge: ui.Color.over_srgb(raised, white, 0.08)
+        red: ui.Color.from_rgb(0xff6b61u32, 1.0)
+        yellow: ui.Color.from_rgb(0xf0c02cu32, 1.0)
+        shadow_alpha: 0.65
+    }
+}
+
+pub fn Look.light() -> Look {
+    let page = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let raised = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let black = ui.Color.from_rgb(0x000000u32, 1.0)
+    Look {
+        dark: false
+        page
+        raised
+        ink: ui.Color.from_rgb(0x1c1c1eu32, 1.0)
+        on_ink: page
+        mute: ui.Color.from_rgb(0x636368u32, 1.0)
+        line: ui.Color.over_srgb(page, black, 0.10)
+        hov: ui.Color.over_srgb(page, black, 0.045)
+        on: ui.Color.over_srgb(page, black, 0.09)
+        raised_hov: ui.Color.over_srgb(raised, black, 0.045)
+        raised_on: ui.Color.over_srgb(raised, black, 0.09)
+        edge: ui.Color.over_srgb(raised, black, 0.08)
+        red: ui.Color.from_rgb(0xd0322au32, 1.0)
+        yellow: ui.Color.from_rgb(0xf0c02cu32, 1.0)
+        shadow_alpha: 0.24
+    }
+}
+
+pub fn Look.of(dark: bool) -> Look { if dark { Look.dark() } else { Look.light() } }
+
+/// Raised card style (capsule, selection bar, floating box).
+pub fn raised_style<Msg>(mut v: ui.View<Msg>, l: Look, radius: f32, pad: ui.Insets, overlay: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay
+        bg: .Some(l.raised)
+        border: .Some(l.edge)
+        border_w: 1.0
+        radius
+        shadow_blur: SHADOW_BLUR
+        shadow_dy: SHADOW_DY
+        shadow_alpha: l.shadow_alpha
+        pad
+    })
+}
+
+/// Centered icon-only button with an accessible label.
+pub fn icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    symbol: str,
+    w: f32,
+    h: f32,
+    icon_pt: f32,
+    tint: ui.Color,
+    l: Look,
+    radius: f32,
+    overlay: bool,
+    move msg: Msg,
+) {
+    let pass = v.style(ui.Style { overlay, blocks_input: false })
+    let hit = v.style(ui.Style {
+        overlay
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(l.raised_hov)
+        pressed_bg: .Some(l.raised_on)
+        radius
+        font: ui.Font.sized(0.0, ui.FACE_REGULAR)
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: pass }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, hit, move msg)
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center, style: pass }) { mut v =>
+            v.decorative()
+            v.icon("i", symbol, ui.Size { w: icon_pt + 2.0, h: icon_pt + 2.0 }, ui.IconSpec { pt_size: icon_pt, tint: .Color { color: tint }, overlay })
+        }
+    }
+}
+
+/// Count shown on the right of the search box: `21 notes` or `3 found`.
+pub fn count_label(total: u64, found: u64, searching: bool) -> str {
+    if searching { "$found found" } else if total == 1 { "1 note" } else { "$total notes" }
+}
+
+/// Shortens `name` to at most `max_chars` characters, ending with `…` if cut. UTF-8 safe.
+pub fn short_name(name: str, max_chars: u64) -> str {
+    if max_chars == 0 || name.is_empty() { return "" }
+    let n = name.len()
+    let at: u64 = 0
+    let count: u64 = 0
+    let cut_at: u64 = 0
+    while at < n {
+        let d = std.text.decode_char(name, at)
+        if count + 1 == max_chars { cut_at = at }
+        count += 1
+        at += d.len
+        if count > max_chars {
+            let head = name[0..cut_at].trim_end()
+            return "$head…"
+        }
+    }
+    name.clone()
+}
+
+/// Formats word lists for `Mac.menu_record`: names without `Words for `, sorted, one per line,
+/// `*` in front of the active list.
+pub fn word_lists_menu(notes: Vec<Note>, active: str) -> str {
+    let names: Vec<str> = []
+    for n in notes {
+        if n.name.starts_with(LIST) && n.name.len() > LIST.len() {
+            names.push(n.name.clone())
+        }
+    }
+    names.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    let out = ""
+    for full in names {
+        if out.len() > 0 { out.push("\n") }
+        let short = full[LIST.len()..full.len()]
+        if full == active { out.push("*") }
+        out.push(short)
+    }
+    out
+}
+
+/// Clamps the floating selection bar inside the window, staying above the capsule and below the list.
+pub fn clamp_bar_pos(x: f32, y: f32, bar_w: f32, bar_h: f32, win_w: f32, win_h: f32, min_y: f32) -> (f32, f32) {
+    let pad: f32 = 12.0
+    let max_x = if win_w > bar_w + pad { win_w - bar_w - pad } else { pad }
+    let cx = if x < pad { pad } else if x > max_x { max_x } else { x }
+    let max_y = if win_h > 84.0 + bar_h { win_h - 84.0 - bar_h } else { min_y }
+    let cy = if y < min_y { min_y } else if y > max_y { max_y } else { y }
+    (cx, cy)
+}
+
+/// Whether `text[at..]` starts with a timestamp like `[0:00]` or `[1:02:05]`, returning the byte
+/// index just after `]`.
+priv fn skip_timestamp(text: str, at: u64) -> Option<u64> {
+    let n = text.len()
+    if at + 4 >= n || text.byte(at) != 91u8 { return .None }
+    let i = at + 1
+    let colons: u64 = 0
+    let digits: u64 = 0
+    while i < n && i - at < 12 {
+        let b = text.byte(i)
+        if b == 93u8 {
+            if colons >= 1 && digits >= 3 { return .Some(i + 1) }
+            return .None
+        }
+        if b == 58u8 { colons += 1 }
+        else if b >= 48u8 && b <= 57u8 { digits += 1 }
+        else { return .None }
+        i += 1
+    }
+    .None
+}
+
+/// Whether `text[at..]` starts with `[Audio ...](...)`, returning the byte index just after `)`.
+priv fn skip_audio_link(text: str, at: u64) -> Option<u64> {
+    let n = text.len()
+    if at + 8 >= n || !text[at..n].starts_with("[Audio") || text[at..n].starts_with("[Audio]") { return .None }
+    let i = at + 6
+    while i + 1 < n && text.byte(i) != 10u8 {
+        if text.byte(i) == 93u8 && text.byte(i + 1) == 40u8 {
+            let j = i + 2
+            while j < n && text.byte(j) != 10u8 {
+                if text.byte(j) == 41u8 { return .Some(j + 1) }
+                j += 1
+            }
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Whether `text[at..]` starts with `**Name:**`, returning the byte index just after `:**`.
+priv fn skip_speaker(text: str, at: u64) -> Option<u64> {
+    let n = text.len()
+    if at + 5 >= n || text.byte(at) != 42u8 || text.byte(at + 1) != 42u8 { return .None }
+    let i = at + 2
+    while i + 2 < n && i - at < 64 && text.byte(i) != 10u8 {
+        if text.byte(i) == 58u8 && text.byte(i + 1) == 42u8 && text.byte(i + 2) == 42u8 {
+            return .Some(i + 3)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// First `max` characters of a note for the list row: leaves out `[Audio ...](...)`, `[1:05]`,
+/// `**names:**`, and Markdown marks (`==`, `**`, `__`, backticks, and leading `#`, `>`, `-`, `*`).
+/// Never slices inside a UTF-8 character.
+pub fn row_preview(text: str, max: u64) -> str {
+    if max == 0 || text.is_empty() { return "" }
+    let out = std.bytes.Bytes.new()
+    let n = text.len()
+    let at: u64 = 0
+    let chars: u64 = 0
+    let at_line_start = true
+    let pending_space = false
+    while at < n && chars < max {
+        if skip_audio_link(text, at) is .Some(next) {
+            at = next
+            if chars > 0 { pending_space = true }
+            continue
+        }
+        if skip_timestamp(text, at) is .Some(next) {
+            at = next
+            if chars > 0 { pending_space = true }
+            continue
+        }
+        if skip_speaker(text, at) is .Some(next) {
+            at = next
+            if chars > 0 { pending_space = true }
+            continue
+        }
+        let b = text.byte(at)
+        if at + 1 < n {
+            let b2 = text.byte(at + 1)
+            if (b == 61u8 && b2 == 61u8) || (b == 42u8 && b2 == 42u8) || (b == 95u8 && b2 == 95u8) {
+                at += 2
+                continue
+            }
+        }
+        if b == 96u8 { at += 1; continue }
+        let d = std.text.decode_char(text, at)
+        let c = d.c
+        let next_at = at + d.len
+        if c == 10u32 || c == 13u32 {
+            at_line_start = true
+            if chars > 0 { pending_space = true }
+            at = next_at
+            continue
+        }
+        if c == 32u32 || c == 9u32 || c == 12u32 || std.text.is_whitespace(c) {
+            if chars > 0 && !at_line_start { pending_space = true }
+            at = next_at
+            continue
+        }
+        if at_line_start && (c == 35u32 || c == 62u32 || c == 45u32 || c == 42u32) {
+            at = next_at
+            continue
+        }
+        at_line_start = false
+        if pending_space {
+            if chars + 1 >= max { break }
+            out.push_byte(32u8)
+            chars += 1
+            pending_space = false
+        }
+        out.push_str(text[at..next_at])
+        chars += 1
+        at = next_at
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+/// Sound meter bar heights (in points, 4..20) for `count` bars from `level` (0..100) and `phase`.
+pub fn meter_bars(level: i32, phase: u64, count: u64, reduced: bool) -> Vec<f32> {
+    let shape: [f32; 16] = [0.45, 0.72, 0.95, 0.60, 0.85, 0.50, 0.78, 1.0, 0.62, 0.88, 0.48, 0.74, 0.92, 0.56, 0.80, 0.65]
+    let lvl = if level <= 0 { 0.35 } else if level >= 100 { 1.0 } else { 0.25 + (level.to_f32() / 100.0) * 0.75 }
+    let out: Vec<f32> = Vec.with_capacity(count)
+    for i in 0u64..count {
+        let idx = if reduced { i % 16 } else { (i + phase) % 16 }
+        let h = 4.0 + 16.0 * shape[idx] * lvl
+        out.push(h)
+    }
+    out
+}
