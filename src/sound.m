@@ -52,6 +52,12 @@ static AudioDeviceIOProcID g_proc;
 static ExtAudioFileRef g_file;
 static NSFileHandle *g_to_engine;
 static NSTask *g_engine;
+static NSMutableData *g_pcm;        // sound that may still need correcting; used on g_q
+static uint64_t g_pcm_from;         // where it starts, in bytes since recording began
+static NSTask *g_fixer;
+static NSFileHandle *g_to_fixer;
+static dispatch_queue_t g_fix_q;    // writing can wait while the model loads
+static int g_fix_run;
 static uint64_t g_blocks;
 static CFTimeInterval g_start;
 static _Atomic bool g_on, g_heard;
@@ -96,39 +102,107 @@ static void mix(void) {
         AudioBufferList l = { .mNumberBuffers = 1, .mBuffers = { { both ? 2 : 1, both ? sizeof two : sizeof one, both ? (void *)two : (void *)one } } };
         if (g_file && ExtAudioFileWrite(g_file, BLOCK, &l)) { ExtAudioFileDispose(g_file); g_file = NULL; say(@"E The audio could not be saved. Is the disk full?"); }
         [g_to_engine writeData:[NSData dataWithBytes:one length:sizeof one] error:nil];
+        [g_pcm appendBytes:one length:sizeof one];
+        if (g_pcm.length > RATE * 2 * 300) { // a long silence is never asked for
+            [g_pcm replaceBytesInRange:NSMakeRange(0, RATE * 2 * 60) withBytes:NULL length:0];
+            g_pcm_from += RATE * 2 * 60;
+        }
         g_blocks++;
         g_seconds = (int)(g_blocks / 10);
     }
+}
+
+// Runs a helper program and hands each line it prints to `line`, on the main thread.
+static NSTask *run(NSString *exe, NSArray<NSString *> *args, NSFileHandle **to, void (^line)(NSString *), void (^end)(void)) {
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:exe];
+    t.arguments = args;
+    NSPipe *in = [NSPipe pipe], *out = [NSPipe pipe];
+    t.standardInput = in;
+    t.standardOutput = out;
+    t.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![t launchAndReturnError:nil]) return nil;
+    *to = in.fileHandleForWriting;
+    NSFileHandle *r = out.fileHandleForReading;
+    [NSThread detachNewThreadWithBlock:^{
+        FILE *f = fdopen(dup(r.fileDescriptor), "r");
+        char *buf = NULL;
+        size_t cap = 0;
+        ssize_t n;
+        while ((n = getline(&buf, &cap, f)) > 0) {
+            NSString *s = [[NSString alloc] initWithBytes:buf length:(NSUInteger)(n - 1) encoding:NSUTF8StringEncoding];
+            if (s) dispatch_async(dispatch_get_main_queue(), ^{ line(s); });
+        }
+        free(buf);
+        fclose(f);
+        dispatch_async(dispatch_get_main_queue(), ^{ end(); });
+    }];
+    return t;
 }
 
 static bool start_engine(void) {
     NSString *exe = [NSBundle.mainBundle pathForResource:@"whisper_blood" ofType:nil];
     NSString *model = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Notebook/models/ggml-base.en.bin"];
     if (!exe || ![NSFileManager.defaultManager fileExistsAtPath:model]) return false;
-    g_engine = [NSTask new];
-    g_engine.executableURL = [NSURL fileURLWithPath:exe];
-    g_engine.arguments = @[ @"listen", model ];
-    NSPipe *in = [NSPipe pipe], *out = [NSPipe pipe];
-    g_engine.standardInput = in;
-    g_engine.standardOutput = out;
-    g_engine.standardError = NSFileHandle.fileHandleWithNullDevice;
-    if (![g_engine launchAndReturnError:nil]) return false;
-    g_to_engine = in.fileHandleForWriting;
-    NSFileHandle *r = out.fileHandleForReading;
-    [NSThread detachNewThreadWithBlock:^{
-        FILE *f = fdopen(dup(r.fileDescriptor), "r");
-        char *line = NULL;
-        size_t cap = 0;
-        ssize_t n;
-        while ((n = getline(&line, &cap, f)) > 0) {
-            NSString *s = [[NSString alloc] initWithBytes:line length:(NSUInteger)(n - 1) encoding:NSUTF8StringEncoding];
-            if (s) say(s);
-        }
-        free(line);
-        fclose(f);
-        say(@"X");
-    }];
-    return true;
+    NSFileHandle *to = nil;
+    g_engine = run(exe, @[ @"listen", model ], &to, ^(NSString *s) { nb_post(s); }, ^{ nb_post(@"X"); });
+    g_to_engine = to;
+    return g_engine != nil;
+}
+
+int32_t nb_fix_start(void) {
+    if (g_fixer) return 0;
+    NSString *py = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NotebookPython"];
+    NSString *script = [NSBundle.mainBundle pathForResource:@"corrector" ofType:@"py"];
+    if (!py.length || !script || NSProcessInfo.processInfo.environment[@"NOTEBOOK_NO_FIX"]) return -1;
+    if (!g_fix_q) g_fix_q = dispatch_queue_create("notebook.fix", DISPATCH_QUEUE_SERIAL);
+    int mine = ++g_fix_run;
+    NSFileHandle *to = nil;
+    g_fixer = run(py, @[ script ], &to, ^(NSString *s) { if (mine == g_fix_run) nb_post(s); }, ^{
+        if (mine != g_fix_run) return;
+        g_fixer = nil;
+        nb_post(@"N");
+    });
+    g_to_fixer = to;
+    return g_fixer ? 0 : -1;
+}
+int32_t nb_fix_on(void) { return g_fixer != nil; }
+
+static void tell(NSString *head, NSData *body) {
+    NSFileHandle *to = g_to_fixer;
+    dispatch_async(g_fix_q, ^{
+        if ([to writeData:[head dataUsingEncoding:NSUTF8StringEncoding] error:nil]) [to writeData:body error:nil];
+    });
+}
+int32_t nb_fix_words(const uint8_t *terms, size_t n) {
+    if (!g_fixer) return -1;
+    tell([NSString stringWithFormat:@"W %zu\n", n], [NSData dataWithBytes:terms length:n]);
+    return 0;
+}
+int32_t nb_fix(uint64_t from_ms, uint64_t to_ms) {
+    if (!g_fixer) return -1;
+    __block NSData *part = nil;
+    dispatch_sync(g_q, ^{
+        uint64_t a = from_ms * 32, b = MIN(to_ms * 32, g_pcm_from + g_pcm.length);
+        if (a < g_pcm_from || b <= a) return;
+        part = [g_pcm subdataWithRange:NSMakeRange((NSUInteger)(a - g_pcm_from), (NSUInteger)(b - a))];
+        [g_pcm replaceBytesInRange:NSMakeRange(0, (NSUInteger)(b - g_pcm_from)) withBytes:NULL length:0];
+        g_pcm_from = b;
+    });
+    if (!part) return -1;
+    tell([NSString stringWithFormat:@"A %llu %lu\n", from_ms, (unsigned long)part.length], part);
+    return 0;
+}
+int32_t nb_fix_stop(void) {
+    if (!g_fixer) return 0;
+    g_fix_run++;
+    NSFileHandle *to = g_to_fixer;
+    NSTask *t = g_fixer;
+    dispatch_async(g_fix_q, ^{ [to closeAndReturnError:nil]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (t.running) [t terminate]; });
+    g_fixer = nil;
+    g_to_fixer = nil;
+    return 0;
 }
 
 static OSStatus start_mac(void) {
@@ -201,6 +275,7 @@ int32_t nb_rec_start(uint32_t from, const uint8_t *path, size_t n) {
     if (!open_file(str(path, n), from == 3 ? 2 : 1)) { [g_to_engine closeAndReturnError:nil]; return -3; }
     g_mic = from & 1 ? [Source new] : nil;
     g_mac = from & 2 ? [Source new] : nil;
+    g_pcm = [NSMutableData new]; g_pcm_from = 0;
     g_blocks = 0; g_seconds = 0; g_heard = false; g_start = CACurrentMediaTime(); g_on = true;
     NSString *test = NSProcessInfo.processInfo.environment[@"NOTEBOOK_TEST_WAV"];
     if (test) start_test(test);

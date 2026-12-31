@@ -15,10 +15,12 @@ test "the last audio link is the note's audio" {
 }
 
 test "engine lines" {
-    let .Some((kind, at, text)) = heard("F 1200 some words") else { assert false; return }
-    assert kind == 70u8 && at == 1200 && text == "some words"
-    let .Some((_, _, none)) = heard("P 0 ") else { assert false; return }
-    assert none == ""
+    let .Some(h) = heard("F 1200 3400 some words") else { assert false; return }
+    assert h.kind == 70u8 && h.at == 1200 && h.to == 3400 && h.text == "some words"
+    let .Some(none) = heard("P 0 400 ") else { assert false; return }
+    assert none.text == ""
+    let .Some(c) = heard("C 1200 9 lights") else { assert false; return }
+    assert c.at == 1200 && c.text == "9 lights"
     assert heard("X") is .None && heard("edit") is .None
 }
 

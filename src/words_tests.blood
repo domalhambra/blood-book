@@ -1,0 +1,22 @@
+namespace notebook
+
+priv const SAMPLE: str = "Terms to listen for.\n\nneg fill, ND,\ntech scout\n- Dasein\n\nFixes, as heard -> wanted:\n\n- neck fill -> neg fill\n- endy -> ND\n- text scout -> tech scout\n- text scout day -> scout day\n"
+
+test "a list note gives terms and fixes" {
+    let w = read_words("Terms to listen for.\n\nneg fill, ND\ntech scout\n- Dasein\n# Fixes\n- neck fill -> neg fill\n* endy->ND\n")
+    assert w.terms == "neg fill, ND, tech scout, Dasein"
+    assert w.fixes.len() == 2 && w.fixes[1].want == "ND"
+}
+
+test "fixes change whole words and keep punctuation" {
+    let w = read_words(SAMPLE)
+    assert w.fix("Bring in the neck fill, then endy.") == "Bring in the neg fill, then ND."
+    assert w.fix("Neck fill first. My neck filled up.") == "Neg fill first. My neck filled up."
+    assert w.fix("Mind your neck. Fill the frame.") == "Mind your neck. Fill the frame."
+}
+
+test "the longest fix wins" {
+    let w = read_words(SAMPLE)
+    assert w.fix("On text scout day we go") == "On scout day we go"
+    assert w.fix("a Text Scout?") == "a tech scout?"
+}

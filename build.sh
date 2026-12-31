@@ -9,10 +9,17 @@ mkdir -p $app/Contents/MacOS $app/Contents/Resources "$models"
 [ -f "$models/ggml-base.en.bin" ] || cp -c "$engine/models/ggml-base.en.bin" "$models/"
 rm -f $app/Contents/Resources/whisper_blood
 cp "$engine/whisper_blood" $app/Contents/Resources/
+cp src/corrector.py $app/Contents/Resources/
+# The corrector runs on Python with mlx-whisper. Without it the app keeps the quick reading.
+python=$NOTEBOOK_PYTHON
+for p in python3 /Library/Frameworks/Python.framework/Versions/*/bin/python3(N); do
+  [ -z "$python" ] && $p -c "import mlx_whisper" 2>/dev/null && python=$(command -v $p)
+done
+[ -z "$python" ] && echo "no Python with mlx-whisper: corrections are off"
 "${BLOOD:-$HOME/.blood/bin/blood}" build notebook.main -o build/notebook
 rm -f $app/Contents/MacOS/Notebook
 cp build/notebook $app/Contents/MacOS/Notebook
-cat > $app/Contents/Info.plist <<'P'
+cat > $app/Contents/Info.plist <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -22,6 +29,7 @@ cat > $app/Contents/Info.plist <<'P'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1</string>
 <key>LSMinimumSystemVersion</key><string>14.4</string>
+<key>NotebookPython</key><string>$python</string>
 <key>NSMicrophoneUsageDescription</key><string>Notebook turns what you say into text on this Mac.</string>
 <key>NSAudioCaptureUsageDescription</key><string>Notebook turns what your Mac is playing into text on this Mac.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Your notes are kept in Documents, in a folder called Notebook.</string>

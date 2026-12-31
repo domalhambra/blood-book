@@ -31,15 +31,33 @@ pub fn audio_of(text: str) -> Option<str> {
     found
 }
 
-/// Reads `F 1200 some words` from the speech engine: the kind, the start in ms, and the text.
-pub fn heard(line: str) -> Option<(u8, u64, str)> {
+/// Digits from `i`, and where they end.
+priv fn digits(line: str, from: u64) -> (u64, u64) {
+    let n: u64 = 0
+    let i = from
+    while i < line.len() && line.byte(i) >= 48u8 && line.byte(i) <= 57u8 { n = n * 10 + (line.byte(i) - 48u8).to_u64(); i += 1 }
+    (n, i)
+}
+
+/// A line from a speech engine.
+pub struct Heard { pub kind: u8, pub at: u64, pub to: u64, pub text: str }
+
+/// Reads `P 1200 3400 some words` or `F ...` from the quick engine, or `C 1200 some words` from
+/// the corrector: the kind, the start and end in ms, and the text.
+pub fn heard(line: str) -> Option<Heard> {
     if line.len() < 3 || line.byte(1) != 32u8 { return .None }
-    let at: u64 = 0
-    let i: u64 = 2
-    while i < line.len() && line.byte(i) >= 48u8 && line.byte(i) <= 57u8 { at = at * 10 + (line.byte(i) - 48u8).to_u64(); i += 1 }
+    let kind = line.byte(0)
+    let (at, i) = digits(line, 2)
     if i == 2 { return .None }
+    let to = at
+    if kind != 67u8 {
+        let (end, j) = digits(line, i + 1)
+        if j == i + 1 { return .None }
+        to = end
+        i = j
+    }
     let text = if i + 1 < line.len() { line[i + 1..line.len()].clone() } else { "" }
-    .Some((line.byte(0), at, text))
+    .Some(Heard { kind, at, to, text })
 }
 
 /// The note's words for the list, without the audio link and time a transcript opens with.

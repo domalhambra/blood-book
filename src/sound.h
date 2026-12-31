@@ -11,3 +11,10 @@ int32_t nb_play_pause(void);        // pauses or goes on
 int32_t nb_play_stop(void);
 int32_t nb_play_at(void);           // seconds, -1 when nothing is loaded
 int32_t nb_play_on(void);
+// The corrector: a larger model that reads each finished phrase again. It posts "C <start ms> text",
+// and "N" if it stops.
+int32_t nb_fix_start(void);
+int32_t nb_fix_on(void);
+int32_t nb_fix_words(const uint8_t *terms, size_t n);
+int32_t nb_fix(uint64_t from_ms, uint64_t to_ms);
+int32_t nb_fix_stop(void);

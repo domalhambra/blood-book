@@ -4,8 +4,9 @@ namespace notebook
 priv fn apply(mut page: Vec<(u64, str)>, steps: Vec<Step>) fails { std.NotFound } {
     for s in steps {
         match s {
-            .Put { after, id, text } => {
-                let at: u64 = 0
+            .Put { after, before, id, text } => {
+                let at = page.len()
+                for i in 0u64..page.len() { if page[i].0 == before { at = i } }
                 for i in 0u64..page.len() { if page[i].0 == after { at = i + 1 } }
                 page.insert(at, (id, text.clone()))?
             }
@@ -80,4 +81,77 @@ test "deleting the newest word keeps later speech" {
     let _ = page.remove(2)?
     hear(mut l, mut page, "bring the lamp up a stop", true)?
     assert page_text(page) == "bring the up a stop"
+}
+
+priv fn past_marks(l: Live, at: u64, page: Vec<(u64, str)>) -> Vec<Mark> {
+    for p in l.past { if p.at == at { let one = Live { words: copy_words(p.words) }; return page_marks(one, page) } }
+    []
+}
+
+priv fn finish_phrase(mut l: Live, mut page: Vec<(u64, str)>, at: u64, text: str) fails { std.NotFound } {
+    let m = page_marks(l, page)
+    let steps = l.finish(at, text, m)
+    apply(mut page, steps)?
+}
+
+priv fn correct(mut l: Live, mut page: Vec<(u64, str)>, at: u64, text: str) fails { std.NotFound } {
+    let m = past_marks(l, at, page)
+    let c = l.correct(at, text, m)
+    apply(mut page, c.steps)?
+}
+
+test "a correction arrives while the next phrase is being heard" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    finish_phrase(mut l, mut page, 0, "Bring the neck fill uh.")?
+    hear(mut l, mut page, "Then we", false)?
+    correct(mut l, mut page, 0, "Bring the neg fill in.")?
+    hear(mut l, mut page, "Then we go", false)?
+    assert page_text(page) == "Bring the neg fill in. Then we go"
+    assert l.past.len() == 0
+}
+
+test "a correction leaves edited and deleted words alone" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    finish_phrase(mut l, mut page, 0, "so we use the big lamp today")?
+    edit(mut page, "lamp", "window")
+    for i in 0u64..page.len() { if page[i].1 == "so" { let _ = page.remove(i)?; break } }
+    correct(mut l, mut page, 0, "So we used the big lamp today.")?
+    assert page_text(page) == "we used the big window today."
+}
+
+test "two phrases wait, and the first loses its last word" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    finish_phrase(mut l, mut page, 0, "one two uh")?
+    finish_phrase(mut l, mut page, 900, "three")?
+    correct(mut l, mut page, 0, "One two.")?
+    correct(mut l, mut page, 900, "And three.")?
+    hear(mut l, mut page, "Four", false)?
+    assert page_text(page) == "One two. And three. Four"
+}
+
+test "an empty correction keeps the phrase" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    finish_phrase(mut l, mut page, 0, "keep this")?
+    correct(mut l, mut page, 0, "")?
+    assert page_text(page) == "keep this" && l.past.len() == 0
+}
+
+test "a word added before the first word goes in front of it" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    finish_phrase(mut l, mut page, 0, "light comes from the window")?
+    correct(mut l, mut page, 0, "The light comes from the window.")?
+    assert page_text(page) == "The light comes from the window."
+}
+
+test "a correction that skips most of the phrase is ignored" {
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    finish_phrase(mut l, mut page, 0, "that is why I always have neg up")?
+    correct(mut l, mut page, 0, "So, uh...")?
+    assert page_text(page) == "that is why I always have neg up"
 }

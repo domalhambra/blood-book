@@ -289,14 +289,14 @@ static NSAttributedString *word(NSString *t, uint64_t id, bool soft) {
     return [[NSAttributedString alloc] initWithString:t attributes:a];
 }
 
-static void put(uint64_t after, NSString *t, uint64_t id, bool soft) {
+static void put(uint64_t after, uint64_t before, NSString *t, uint64_t id, bool soft) {
     NSRange r = word_range(after);
-    NSUInteger at = r.location == NSNotFound ? MIN(g_at, g_live.length) : NSMaxRange(r);
+    NSRange next = r.location == NSNotFound ? word_range(before) : r;
+    NSUInteger at = r.location != NSNotFound ? NSMaxRange(r) : next.location != NSNotFound ? next.location : MIN(g_at, g_live.length);
     if (soft && at > 0 && ![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[g_live.string characterAtIndex:at - 1]]) t = [@" " stringByAppendingString:t];
     // Follow along only when the end of the note is already in view.
     bool follow = g_page.textStorage == g_live && NSMaxY(g_page.visibleRect) >= NSMaxY(g_page.bounds) - 40;
-    change(NSMakeRange(at, 0), word(t, id, soft));
-    g_at = at + t.length;
+    change(NSMakeRange(at, 0), word(t, id, soft)); // moves g_at along
     if (follow) [g_page scrollRangeToVisible:NSMakeRange(g_at, 0)];
 }
 
@@ -333,8 +333,8 @@ int32_t nb_live_add(const uint8_t *s, size_t n) {
     style(g_live);
     return 0;
 }
-int32_t nb_word_put(uint64_t after, uint64_t id, const uint8_t *s, size_t n) { if (!g_live) return -1; put(after, [take(s, n) stringByAppendingString:@" "], id, true); return 0; }
-int32_t nb_word_mark(uint64_t after, uint64_t id, const uint8_t *s, size_t n) { if (!g_live) return -1; put(after, take(s, n), id, false); style(g_live); return 0; }
+int32_t nb_word_put(uint64_t after, uint64_t before, uint64_t id, const uint8_t *s, size_t n) { if (!g_live) return -1; put(after, before, [take(s, n) stringByAppendingString:@" "], id, true); return 0; }
+int32_t nb_word_mark(uint64_t after, uint64_t id, const uint8_t *s, size_t n) { if (!g_live) return -1; put(after, 0, take(s, n), id, false); style(g_live); return 0; }
 int32_t nb_word_change(uint64_t id, const uint8_t *s, size_t n) {
     NSRange r = word_range(id);
     if (r.location == NSNotFound) return -1;
@@ -345,7 +345,9 @@ int32_t nb_word_change(uint64_t id, const uint8_t *s, size_t n) {
 int32_t nb_word_drop(uint64_t id) {
     NSRange r = word_range(id);
     if (r.location == NSNotFound) return -1;
-    change(r, [NSAttributedString new]);
+    // The first word spoken into a sentence carries the space before it. Leave that behind.
+    bool lead = r.length > 1 && [g_live.string characterAtIndex:r.location] == ' ';
+    change(r, [[NSAttributedString alloc] initWithString:lead ? @" " : @"" attributes:base_style()]);
     return 0;
 }
 int64_t nb_word_text(uint64_t id, uint8_t *buf, size_t len) {
@@ -353,14 +355,27 @@ int64_t nb_word_text(uint64_t id, uint8_t *buf, size_t len) {
     if (r.location == NSNotFound) return -1;
     return give([[g_live.string substringWithRange:r] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet], buf, len);
 }
-int32_t nb_word_settle(uint64_t tail) {
+int32_t nb_word_settle(uint64_t id, uint32_t keep) {
+    NSRange r = word_range(id);
+    if (r.location == NSNotFound) return -1;
+    [g_live removeAttribute:kSoft range:r];
+    if (!keep) [g_live removeAttribute:kWord range:r];
+    return 0;
+}
+int32_t nb_live_style(void) {
     if (!g_live) return -1;
-    NSRange all = NSMakeRange(0, g_live.length), keep = word_range(tail);
-    [g_live removeAttribute:kSoft range:all];
-    [g_live removeAttribute:kWord range:all];
-    if (keep.location != NSNotFound) [g_live addAttribute:kWord value:@(tail) range:keep];
     style(g_live);
     if (g_page.textStorage == g_live) show_marks();
+    return 0;
+}
+
+// Tests use their own folder and never touch the real setting.
+int64_t nb_pref_get(uint8_t *buf, size_t len) {
+    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return give(NSProcessInfo.processInfo.environment[@"NOTEBOOK_WORDS"] ?: @"", buf, len);
+    return give([NSUserDefaults.standardUserDefaults stringForKey:@"words"] ?: @"", buf, len);
+}
+int32_t nb_pref_set(const uint8_t *s, size_t n) {
+    if (!NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) [NSUserDefaults.standardUserDefaults setObject:take(s, n) forKey:@"words"];
     return 0;
 }
 

@@ -9,12 +9,20 @@ pub struct Word { pub id: u64, pub heard: str }
 @derive(Copy, Eq) pub enum Mark { Same, Edited, Gone }
 
 @derive(Eq) pub enum Step {
-    Put { after: u64, id: u64, text: str }
+    /// Goes after `after`. If that word is gone, it goes before `before`, which may be 0.
+    Put { after: u64, before: u64, id: u64, text: str }
     Change { id: u64, text: str }
     Drop { id: u64 }
 }
 
-pub struct Live { pub words: Vec<Word> = [], pub tail: u64 = 0, pub next: u64 = 1 }
+/// A phrase that has ended and is waiting to be read again by the larger model.
+pub struct Past { pub at: u64, pub words: Vec<Word>, pub before: u64, pub tail: u64 }
+
+/// `tail` is the last word before the current phrase, and `reach` the last one in it.
+pub struct Live { pub words: Vec<Word> = [], pub tail: u64 = 0, pub reach: u64 = 0, pub next: u64 = 1, pub past: Vec<Past> = [] }
+
+/// What a correction does to the page, and the phrase's words afterward.
+pub struct Corrected { pub steps: Vec<Step>, pub ids: Vec<u64> }
 
 pub fn split(text: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -30,7 +38,7 @@ pub fn split(text: str) -> Vec<str> {
 }
 
 /// Lowercase letters and digits only, so "Building." and "building" count as the same word.
-priv fn key(w: str) -> Vec<u8> {
+pub fn key(w: str) -> Vec<u8> {
     let out: Vec<u8> = []
     for b in std.bytes.of_str(w) {
         if b >= 65u8 && b <= 90u8 { out.push(b + 32u8) }
@@ -102,7 +110,7 @@ pub fn Live.hear(mut l: Live, text: str, marks: Vec<Mark>, last: bool) -> Vec<St
             for k in (c + common)..d {
                 let id = l.next
                 l.next += 1
-                steps.push(.Put { after: anchor, id, text: new[k].clone() })
+                steps.push(.Put { after: anchor, before: if b < l.words.len() { l.words[b].id } else { 0 }, id, text: new[k].clone() })
                 kept.push(Word { id, heard: new[k].clone() })
                 anchor = id
             }
@@ -117,6 +125,54 @@ pub fn Live.hear(mut l: Live, text: str, marks: Vec<Mark>, last: bool) -> Vec<St
         c = d + 1
     }
     l.words = move kept
+    l.reach = anchor
     if last { l.words = []; l.tail = anchor }
     steps
+}
+
+/// Takes the last quick reading of a phrase and sets its words aside for correction.
+pub fn Live.finish(mut l: Live, at: u64, text: str, marks: Vec<Mark>) -> Vec<Step> {
+    let before = l.tail
+    let steps = l.hear(text, marks, false)
+    let words: Vec<Word> = []
+    for w in l.words { words.push(Word { id: w.id, heard: w.heard.clone() }) }
+    l.words = []
+    l.tail = l.reach
+    if words.len() > 0 { l.past.push(Past { at, words, before, tail: l.tail }) }
+    steps
+}
+
+/// Replaces a waiting phrase with a better reading, leaving anything the person changed.
+/// Empty text keeps the phrase as it is.
+pub fn Live.correct(mut l: Live, at: u64, text: str, marks: Vec<Mark>) -> Corrected {
+    let rest: Vec<Past> = []
+    let steps: Vec<Step> = []
+    let ids: Vec<u64> = []
+    let old: u64 = 0
+    let new: u64 = 0
+    for p in l.past {
+        if p.at != at { rest.push(Past { at: p.at, words: copy_words(p.words), before: p.before, tail: p.tail }); continue }
+        let one = Live { words: copy_words(p.words), tail: p.before, reach: p.tail, next: l.next }
+        if text.len() > 0 && !cut_short(text, p.words.len()) { for st in one.hear(text, marks, false) { steps.push(st.clone()) } }
+        l.next = one.next
+        for w in one.words { ids.push(w.id) }
+        old = p.tail
+        new = one.reach
+    }
+    // Later phrases are placed after this one's last word, which may be a different word now.
+    if old != new {
+        for p in mut rest { if p.before == old { p.before = new }; if p.tail == old { p.tail = new } }
+        if l.tail == old { l.tail = new }
+    }
+    l.past = move rest
+    Corrected { steps, ids }
+}
+
+/// The larger model sometimes skips most of a phrase. Losing words is worse than a misspelling.
+priv fn cut_short(text: str, had: u64) -> bool { had > 4 && split(text).len() * 10 < had * 6 }
+
+priv fn copy_words(from: Vec<Word>) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for w in from { out.push(Word { id: w.id, heard: w.heard.clone() }) }
+    out
 }

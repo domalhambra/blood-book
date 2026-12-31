@@ -1,0 +1,93 @@
+/// Word lists. A list is an ordinary note called "Words for ...": terms separated by commas, and
+/// fixes written as `what it hears -> what you want`.
+namespace notebook
+
+pub const LIST: str = "Words for "
+
+pub struct Fix { pub heard: Vec<Vec<u8>>, pub want: str }
+
+pub struct Words { pub terms: str = "", pub fixes: Vec<Fix> = [] }
+
+/// Where `->` starts in a line.
+priv fn arrow(line: str) -> Option<u64> {
+    for i in 1u64..line.len() { if line.byte(i) == 62u8 && line.byte(i - 1) == 45u8 { return .Some(i - 1) } }
+    .None
+}
+
+/// Reads a list note. Sentences, headings and lines ending in a colon are explanation, not terms.
+pub fn read_words(text: str) -> Words {
+    let w = Words {}
+    for raw in std.text.lines(text) {
+        let line = raw.trim()
+        if line.starts_with("- ") || line.starts_with("* ") { line = line[2..line.len()].trim() }
+        if line.len() == 0 || line.byte(0) == 35u8 { continue }
+        if arrow(line) is .Some(i) {
+            let heard: Vec<Vec<u8>> = []
+            for part in split(line[0..i]) { let k = key(part); if k.len() > 0 { heard.push(k) } }
+            let want = line[i + 2..line.len()].trim()
+            if heard.len() > 0 && want.len() > 0 { w.fixes.push(Fix { heard, want: want.clone() }) }
+            continue
+        }
+        let end = line.byte(line.len() - 1)
+        if end == 46u8 || end == 58u8 { continue }
+        if w.terms.len() > 0 { w.terms.push(", ") }
+        w.terms.push(line)
+    }
+    w
+}
+
+/// Whether a byte is punctuation that can close a word.
+priv fn closes(b: u8) -> bool { b == 46u8 || b == 44u8 || b == 63u8 || b == 33u8 || b == 59u8 || b == 58u8 || b == 34u8 || b == 41u8 }
+
+/// The closing punctuation of a word.
+priv fn ending(w: str) -> str {
+    let i = w.len()
+    while i > 0 && closes(w.byte(i - 1)) { i -= 1 }
+    w[i..w.len()].clone()
+}
+
+priv fn starts_sentence(out: Vec<str>) -> bool {
+    if out.len() == 0 { return true }
+    let e = ending(out[out.len() - 1])
+    if e.len() == 0 { return false }
+    e.byte(0) == 46u8 || e.byte(0) == 63u8 || e.byte(0) == 33u8
+}
+
+/// Upper-cases a plain first letter.
+priv fn capital(w: str) -> str {
+    if w.len() == 0 || w.byte(0) < 97u8 || w.byte(0) > 122u8 { return w.clone() }
+    let first = std.text.from_utf8_slice([w.byte(0) - 32u8]) catch { std.Malformed { .. } => { return w.clone() } }
+    "$first${w[1..w.len()]}"
+}
+
+/// Applies the fixes to whole words only, whatever their case, and keeps the punctuation after them.
+pub fn Words.fix(w: Words, text: str) -> str {
+    if w.fixes.len() == 0 { return text.clone() }
+    let words = split(text)
+    let keys: Vec<Vec<u8>> = []
+    for x in words { keys.push(key(x)) }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let used: u64 = 0
+        for f in w.fixes {
+            let n = f.heard.len()
+            if i + n > words.len() || n <= used { continue }
+            let same = true
+            for j in 0u64..n {
+                if keys[i + j] != f.heard[j] { same = false }
+                if j + 1 < n && ending(words[i + j]).len() > 0 { same = false }
+            }
+            if !same { continue }
+            let big = words[i].byte(0) >= 65u8 && words[i].byte(0) <= 90u8 && starts_sentence(out)
+            if used > 0 { let _ = out.pop() catch { std.NotFound { .. } => "" } }
+            out.push("${if big { capital(f.want) } else { f.want.clone() }}${ending(words[i + n - 1])}")
+            used = n
+        }
+        if used == 0 { out.push(words[i].clone()); used = 1 }
+        i += used
+    }
+    let s = ""
+    for x in out { if s.len() > 0 { s.push(" ") }; s.push(x) }
+    s
+}
