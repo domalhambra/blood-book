@@ -1,21 +1,12 @@
 namespace notebook
 
-test "tear_ready requires moving strictly more than 6 pt" {
-    assert !tear_ready(0.0, 0.0)
-    assert !tear_ready(6.0, 0.0)
-    assert !tear_ready(0.0, 0.0 - 6.0)
-    assert !tear_ready(4.0, 4.0)
-    assert tear_ready(6.1, 0.0)
-    assert tear_ready(0.0, 0.0 - 6.1)
-    assert tear_ready(4.5, 4.5)
-}
-
-test "pull_offset damps motion and snaps to zero under reduce motion" {
-    let (px, py) = pull_offset(4.0, 0.0 - 6.0, false)
-    assert px > 1.7 && px < 1.9
-    assert py < 0.0 - 2.6 && py > 0.0 - 2.8
-    let (rx, ry) = pull_offset(4.0, 0.0 - 6.0, true)
-    assert rx == 0.0 && ry == 0.0
+test "only the bar of a recording is left out of dragging" {
+    let (a, b) = scrub_span(false, true)
+    assert a == 0.0 && b == 0.0
+    let (c, d) = scrub_span(true, true)
+    assert c == 46.0 && d == 290.0
+    let (_e, f) = scrub_span(true, false)
+    assert f == 342.0
 }
 
 test "box_visible, capsule_visible and page_under keep one control at a time" {

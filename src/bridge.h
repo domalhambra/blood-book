@@ -18,6 +18,7 @@ int32_t nb_trash(const uint8_t *path, size_t n);       // moves a file to the Tr
 int64_t nb_now(void);                                  // seconds since 1970
 int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n); // scripted input for the self-test
 int64_t nb_stamp(uint32_t form, uint8_t *buf, size_t len);  // now: 0 for a file name, 1 for reading
+int32_t nb_leave(void);                                // ends the app now, after everything is saved
 int32_t nb_wait(uint32_t ms);                          // lets events arrive
 // The note being written by voice keeps its own text, even while another note is on the page.
 int32_t nb_live_begin(uint32_t at_cursor);             // takes the page as the live note
@@ -44,7 +45,6 @@ int64_t nb_parts(int32_t which);                       // a highlight by number,
 int64_t nb_parts_get(uint8_t *buf, size_t len);
 int32_t nb_clip(const uint8_t *s, size_t n);
 int32_t nb_away(void);                                 // 1 while another app is in front
-int32_t nb_drag_box(void);
 int64_t nb_source_get(const uint8_t *note, size_t n, uint8_t *buf, size_t len);
 int32_t nb_source_set(const uint8_t *note, size_t n, const uint8_t *s, size_t m);
 int32_t nb_send(const uint8_t *parts, size_t n, const uint8_t *title, size_t m, const uint8_t *note, size_t k); // notion.m
@@ -68,10 +68,10 @@ int32_t nb_kind_get(void);                             // the kind of recording 
 int32_t nb_kind_set(uint32_t kind);
 int32_t nb_rec_level(void);                            // sound.m: how loud it is now, 0 to 100
 // Floating box position, dragging, screens, cursor, and remembered state.
+// Lets a drag carry the capsule (0) or the box (1), `w` points wide, 0 when it is not there. A drag that starts between
+// the two skip points is left alone. Posts torn when it leaves the window, carried while it moves, and dropped.
+int32_t nb_grab(uint32_t box, float w, float skip_from, float skip_to);
 int64_t nb_now_ms(void);
-int32_t nb_move_box(float x, float y);
-float nb_mouse_x(void);
-float nb_mouse_y(void);
 int32_t nb_page_open(void);
 float nb_page_x(void);
 float nb_page_y(void);

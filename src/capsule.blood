@@ -2,8 +2,6 @@
 /// The window capsule and the floating box share `draw_controls` for every capsule state.
 namespace notebook
 
-/// Dragging the capsule more than 6 pt pulls it off the window into the floating box.
-pub const TEAR_DIST: f32 = 6.0
 pub const BOX_H_CLOSED: f32 = 48.0
 pub const BOX_H_OPEN: f32 = 108.0
 pub const BOX_WORDS_OPEN_MS: u64 = 150u64
@@ -34,19 +32,10 @@ pub fn box_width(recording: bool, speaking: bool, finishing: bool, playing: bool
     }
 }
 
-/// Whether a pointer move from the press point is far enough (> 6 pt) to tear the capsule away.
-pub fn tear_ready(dx: f32, dy: f32) -> bool {
-    dx * dx + dy * dy > TEAR_DIST * TEAR_DIST
-}
-
-priv fn clamp_pull(v: f32) -> f32 {
-    if v > TEAR_DIST { TEAR_DIST } else if v < 0.0 - TEAR_DIST { 0.0 - TEAR_DIST } else { v }
-}
-
-/// Short damped pull offset while pressing and moving up to `TEAR_DIST`. Zero under reduce motion.
-pub fn pull_offset(dx: f32, dy: f32, reduced: bool) -> (f32, f32) {
-    if reduced { return (0.0, 0.0) }
-    (clamp_pull(dx) * 0.45, clamp_pull(dy) * 0.45)
+/// Where the bar to drag to a place in the recording is, from the capsule's left edge. Dragging there does not move the capsule.
+pub fn scrub_span(playing: bool, known: bool) -> (f32, f32) {
+    if !playing { return (0.0, 0.0) }
+    (46.0, 46.0 + 428.0 - 36.0 - (if known { 96.0 } else { 44.0 }) - 52.0)
 }
 
 /// Whether the floating box should be visible: either torn out by hand, or auto-shown while away and listening.
@@ -418,16 +407,6 @@ pub fn draw_capsule(s: State, l: Look, mut v: ui.View<Msg>) {
     let pass = v.style(ui.Style { overlay: true, blocks_input: false })
     let target_w = capsule_width(s.recording, s.kind is .Speak, !s.recording && s.rec.len() > 0, s.playing || s.at >= 0, s.audio.len() > 0)
     if !capsule_visible(s.out) {
-        if s.cap_dragging {
-            v.col("over", ui.Box { h: .Fill, justify: .End, align: .Center, style: pass }) { mut v =>
-                v.row("capsule", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, style: pass }) { mut _v => }
-                v.on_input({ move e => match e.kind {
-                    .Move => .Send(Msg.CapMove { x: e.x, y: e.y })
-                    .Up { .. } | .Cancel => .Send(Msg.CapRelease)
-                    _ => .Pass
-                } })
-            }
-        }
         if s.dragging_box && s.landing {
             let outline = v.style(ui.Style {
                 overlay: true
@@ -445,20 +424,14 @@ pub fn draw_capsule(s: State, l: Look, mut v: ui.View<Msg>) {
     }
     let wide = v.spring("wide", target_w, GROW)
     let shell = raised_style(mut v, l, 24.0, ui.Insets.all(6.0), true)
-    let (px, py) = if s.cap_down { pull_offset(s.cap_dx, s.cap_dy, s.reduce) } else { (0.0f32, 0.0f32) }
-    let pad_l = if px > 0.0 { px * 2.0 } else { 0.0 }
-    let pad_r = if px < 0.0 { (0.0 - px) * 2.0 } else { 0.0 }
-    let pad_b = if 20.0 - py > 0.0 { 20.0 - py } else { 0.0 }
-    v.col("over", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: pad_l, right: pad_r, top: 0.0, bottom: pad_b }, style: pass }) { mut v =>
+    v.col("over", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 20.0 }, style: pass }) { mut v =>
         let cap_id = v.scope_id().child("capsule")
         let over_cap = v.is_hovered(cap_id)
         v.row("capsule", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 48.0 }, gap: 4.0, align: .Center, style: shell }) { mut v =>
             draw_controls(s, l, false, true, mut v)
         }
         v.on_input({ move e => match e.kind {
-            .Down { button, .. } => if button is .Left { .Send(Msg.CapPress { x: e.x, y: e.y, w: e.rect.w, h: e.rect.h }) } else { .Pass }
-            .Move => if s.cap_down { .Send(Msg.CapMove { x: e.x, y: e.y }) } else if over_cap && !s.cursor_hand { .Send(Msg.CursorHand(true)) } else if !over_cap && s.cursor_hand { .Send(Msg.CursorHand(false)) } else { .Pass }
-            .Up { .. } | .Cancel => if s.cap_down { .Send(Msg.CapRelease) } else { .Pass }
+            .Move => if over_cap && !s.cursor_hand { .Send(Msg.CursorHand(true)) } else if !over_cap && s.cursor_hand { .Send(Msg.CursorHand(false)) } else { .Pass }
             .Leave => if s.cursor_hand { .Send(Msg.CursorHand(false)) } else { .Pass }
             _ => .Pass
         } })
@@ -550,16 +523,12 @@ pub fn draw_box(s: State, mut v: ui.View<Msg>) {
         }
     }
     v.on_input({ move e => match e.kind {
-        .Down { button, clicks } => if button is .Left {
-            if clicks >= 2 { .Send(Msg.PutBack) }
-            else { .Send(Msg.BoxPress { x: e.x, y: e.y, h: e.rect.h }) }
-        } else { .Pass }
-        .Move => if s.dragging_box { .Send(Msg.BoxMove { x: e.x, y: e.y, h: e.rect.h }) }
+        .Down { button, clicks } => if button is .Left && clicks >= 2 { .Send(Msg.PutBack) } else { .Pass }
+        .Move => if s.dragging_box { .Pass }
             else if !s.box_hover { .Send(Msg.BoxHover(true)) }
             else if over_card && !s.cursor_hand { .Send(Msg.CursorHand(true)) }
             else if !over_card && s.cursor_hand { .Send(Msg.CursorHand(false)) }
             else { .Pass }
-        .Up { .. } | .Cancel => if s.dragging_box { .Send(Msg.BoxRelease) } else { .Pass }
         .Leave => if !s.dragging_box { .Send(Msg.BoxHover(false)) } else { .Pass }
         _ => .Pass
     } })

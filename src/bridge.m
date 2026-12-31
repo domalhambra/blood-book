@@ -1,6 +1,7 @@
 // The only file that calls Apple's code: the page (NSTextView), a few shortcuts and the Trash.
 #import <AppKit/AppKit.h>
 #include <fcntl.h>
+#include <objc/runtime.h>
 #include <signal.h>
 #include <unistd.h>
 #include "bridge.h"
@@ -1232,27 +1233,60 @@ static NSWindow *box_window(void) {
     return nil;
 }
 
-int32_t nb_move_box(float x, float y) {
-    NSWindow *bw = box_window();
-    if (!bw) return -1;
-    [bw setFrameOrigin:NSMakePoint((CGFloat)x, (CGFloat)y)];
+// A drag that starts on the capsule, or on the floating box, carries it: from a button too, which then is not pressed.
+// It is done here, not in Blood, because the same press has to move from one window to the other.
+static struct { CGFloat w, from, to; } g_grab[2];
+static NSWindow *g_held;      // the window the press began in, while the button is down
+static NSPoint g_press, g_grip; // where it began on screen, and the point of the box that is held
+static bool g_carry;
+int32_t nb_grab(uint32_t box, float w, float skip_from, float skip_to) {
+    if (box > 1) return -1;
+    g_grab[box].w = w; g_grab[box].from = skip_from; g_grab[box].to = skip_to;
     return 0;
 }
-
-// Moves the floating box with the mouse button that is down now.
-int32_t nb_drag_box(void) {
-    NSWindow *w = box_window();
-    if (w && (NSEvent.pressedMouseButtons & 1)) {
-        NSPoint at = NSEvent.mouseLocation;
-        NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:[w convertPointFromScreen:at] modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
-        [w performWindowDragWithEvent:e];
+static NSEvent *carry(NSEvent *e) {
+    NSPoint at = [e.window convertPointToScreen:e.locationInWindow];
+    if (e.type == NSEventTypeLeftMouseDown) {
+        g_held = nil; g_carry = false;
+        int box = e.window && e.window == box_window();
+        if (!box && e.window != g_win) return e;
+        CGFloat w = g_grab[box].w, left = box ? 0 : (g_win.contentView.bounds.size.width - w) / 2, x = e.locationInWindow.x - left, y = e.locationInWindow.y - (box ? 0 : 20);
+        if (w <= 0 || x < 0 || x > w || y < 0 || (!box && y > 48) || (g_grab[box].to > x && x > g_grab[box].from && y < 48)) return e;
+        g_held = e.window; g_press = at; g_grip = NSMakePoint(MIN(x, MAX(8, g_grab[1].w - 8)), y);
+        return e;
     }
-    return 0;
+    if (!g_held) return e;
+    if (e.type == NSEventTypeLeftMouseUp) {
+        bool was = g_carry;
+        g_held = nil; g_carry = false;
+        if (!was) return e;
+        [NSCursor.arrowCursor set];
+        nb_post(@"dropped");
+        return nil;
+    }
+    bool first = !g_carry;
+    if (first && hypot(at.x - g_press.x, at.y - g_press.y) <= 6) return nil;
+    g_carry = true;
+    if (first && g_held == g_win) nb_post(@"torn");
+    [NSCursor.closedHandCursor set];
+    [box_window() setFrameOrigin:NSMakePoint(at.x - g_grip.x, at.y - g_grip.y)];
+    nb_post(@"carried");
+    // Lets go of whatever button is under the press, far away from it, so that it is not pressed.
+    if (first) return [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:NSMakePoint(-9999, -9999) modifierFlags:0 timestamp:e.timestamp windowNumber:g_held.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0];
+    return nil;
 }
-
+// Blood takes clicks on its top layer straight from the queue, so an event monitor never sees them. Look at the queue itself.
+static void watch_drags(void) {
+    SEL next = @selector(nextEventMatchingMask:untilDate:inMode:dequeue:);
+    Method m = class_getInstanceMethod(NSApplication.class, next);
+    NSEvent *(*was)(id, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL) = (void *)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^NSEvent *(id app, NSEventMask mask, NSDate *until, NSRunLoopMode mode, BOOL take) {
+        NSEvent *e = was(app, next, mask, until, mode, take);
+        bool ours = take && e && (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeLeftMouseDragged || e.type == NSEventTypeLeftMouseUp);
+        return ours ? carry(e) : e;
+    }));
+}
 int64_t nb_now_ms(void) { return (int64_t)(NSProcessInfo.processInfo.systemUptime * 1000.0); }
-float nb_mouse_x(void) { return (float)NSEvent.mouseLocation.x; }
-float nb_mouse_y(void) { return (float)NSEvent.mouseLocation.y; }
 
 int32_t nb_page_open(void) { return (g_win && g_win.isVisible && !g_win.isMiniaturized) ? 1 : 0; }
 float nb_page_x(void) { return g_win ? (float)g_win.frame.origin.x : 0.0f; }
@@ -1493,6 +1527,7 @@ int32_t nb_attach(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:g_win queue:nil usingBlock:^(NSNotification *n) { (void)n; nb_post(@"front"); }];
     for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification ])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; nb_post(@"moved"); }];
+    watch_drags();
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         NSEventModifierFlags f = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
         NSString *k = e.charactersIgnoringModifiers.lowercaseString;
@@ -1817,6 +1852,10 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
                        : [parts[0] isEqualToString:@"move"] ? NSEventTypeLeftMouseDragged
                        : NSEventTypeLeftMouseUp;
         [NSApp postEvent:[NSEvent mouseEventWithType:ty location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:bw.windowNumber context:nil eventNumber:0 clickCount:1 pressure:(ty == NSEventTypeLeftMouseUp ? 0 : 1)] atStart:NO];
+    } else if (what == 17) { // the same on the main window
+        NSArray *q = [t componentsSeparatedByString:@" "], *p = [q[1] componentsSeparatedByString:@","];
+        bool down = [q[0] isEqual:@"down"], move = [q[0] isEqual:@"move"];
+        [NSApp postEvent:[NSEvent mouseEventWithType:down ? NSEventTypeLeftMouseDown : move ? NSEventTypeLeftMouseDragged : NSEventTypeLeftMouseUp location:NSMakePoint([p[0] doubleValue], g_win.contentView.bounds.size.height - [p[1] doubleValue]) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:g_win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:down || move] atStart:NO];
     } else if (what == 15) { // photograph the floating box window
         NSWindow *bw = box_window();
         fprintf(stderr, "%s | id=%ld box=%.0f,%.0f,%.0f,%.0f\n", t.UTF8String, (long)(bw ? bw.windowNumber : 0), bw ? bw.frame.origin.x : 0.0, bw ? bw.frame.origin.y : 0.0, bw ? bw.frame.size.width : 0.0, bw ? bw.frame.size.height : 0.0);
@@ -1851,3 +1890,6 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
 }
 
 int64_t nb_now(void) { return (int64_t)NSDate.date.timeIntervalSince1970; }
+
+// Ends at once. A normal exit waits for the threads that still read from the speech helpers, and can wait forever.
+int32_t nb_leave(void) { fflush(stderr); _exit(0); }

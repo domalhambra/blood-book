@@ -18,6 +18,7 @@ extern service Mac {
     fn now() -> i64 = "nb_now";
     fn stamp(form: u32, mut buf: [u8]) -> i64 = "nb_stamp";
     fn wait(ms: u32) -> i32 = "nb_wait";
+    fn leave() -> i32 = "nb_leave";
     fn live_begin(at_cursor: u32) -> i32 = "nb_live_begin";
     fn live_show() -> i32 = "nb_live_show";
     fn live_end() -> i32 = "nb_live_end";
@@ -42,7 +43,6 @@ extern service Mac {
     fn parts_get(mut buf: [u8]) -> i64 = "nb_parts_get";
     fn clip(s: [u8]) -> i32 = "nb_clip";
     fn away() -> i32 = "nb_away";
-    fn drag_box() -> i32 = "nb_drag_box";
     fn source_get(note: [u8], mut buf: [u8]) -> i64 = "nb_source_get";
     fn source_set(note: [u8], s: [u8]) -> i32 = "nb_source_set";
     fn send(parts: [u8], title: [u8], note: [u8]) -> i32 = "nb_send";
@@ -79,9 +79,6 @@ extern service Mac {
     fn kind_set(kind: u32) -> i32 = "nb_kind_set";
     fn rec_level() -> i32 = "nb_rec_level";
     fn now_ms() -> i64 = "nb_now_ms";
-    fn move_box(x: f32, y: f32) -> i32 = "nb_move_box";
-    fn mouse_x() -> f32 = "nb_mouse_x";
-    fn mouse_y() -> f32 = "nb_mouse_y";
     fn page_open() -> i32 = "nb_page_open";
     fn page_x() -> f32 = "nb_page_x";
     fn page_y() -> f32 = "nb_page_y";
@@ -99,6 +96,7 @@ extern service Mac {
     fn box_pref_y() -> f32 = "nb_box_pref_y";
     fn box_pref_set(out: u32, pinned: u32, has_pos: u32, x: f32, y: f32) -> i32 = "nb_box_pref_set";
     fn cursor(kind: u32) -> i32 = "nb_cursor";
+    fn grab(box: u32, w: f32, skip_from: f32, skip_to: f32) -> i32 = "nb_grab";
     fn menu_record_box(x: f32, y: f32, kind: u32, lists: [u8], put_back: u32) -> i32 = "nb_menu_record_box";
     fn probe(what: u32, s: [u8]) -> i32 = "nb_probe";
 }
@@ -109,7 +107,7 @@ extern service Mac {
 /// How a recording is made. Speak is the microphone, Listen the Mac's sound, Call both.
 @derive(Copy, Eq) pub enum Kind { Speak, Listen, Call }
 
-pub enum Msg { Wake, Tick, Save, Box(ui.FieldChange), Query(str), Record(Kind), MenuRecord { x: f32, y: f32, in_box: bool }, Light(bool), Lights, Take { send: bool, which: i32 }, Catch, ShowBox(bool), HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CapPress { x: f32, y: f32, w: f32, h: f32 }, CapMove { x: f32, y: f32 }, CapRelease, BoxPress { x: f32, y: f32, h: f32 }, BoxMove { x: f32, y: f32, h: f32 }, BoxRelease, CursorHand(bool), Drag, Stop, Play, PlayStop, Seek(f32), Enter, Escape, Up, Down, Pick(u64), Open(u64), Hover(i64), Wheel(f32), Rename, Trash, Noop }
+pub enum Msg { Wake, Tick, Save, Box(ui.FieldChange), Query(str), Record(Kind), MenuRecord { x: f32, y: f32, in_box: bool }, Light(bool), Lights, Take { send: bool, which: i32 }, Catch, ShowBox(bool), HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CursorHand(bool), Stop, Play, PlayStop, Seek(f32), Enter, Escape, Up, Down, Pick(u64), Open(u64), Hover(i64), Wheel(f32), Rename, Trash, Noop }
 
 /// Where a phrase ends, and the time mark that opens its paragraph, or 0.
 @derive(Copy) pub struct Spoken { pub at: u64, pub to: u64, pub mark: u64 }
@@ -149,6 +147,7 @@ pub struct State {
     names: bool = false
     marks: bool = false
     look: bool = false
+    drag: bool = false
     /// Name of the note being written by voice, or empty.
     rec: str = ""
     kind: Kind = .Speak
@@ -195,17 +194,7 @@ pub struct State {
     box_y: f32 = 0.0
     box_has_pos: bool = false
     dragging_box: bool = false
-    cap_dragging: bool = false
-    drag_grab_x: f32 = 0.0
-    drag_grab_y: f32 = 0.0
     landing: bool = false
-    cap_down: bool = false
-    cap_start_x: f32 = 0.0
-    cap_start_y: f32 = 0.0
-    cap_dx: f32 = 0.0
-    cap_dy: f32 = 0.0
-    cap_w: f32 = 188.0
-    cap_h: f32 = 48.0
     cursor_hand: bool = false
     last_under: f32 = 88.0
     /// What is selected on the page, where its bar goes, how many highlights it has, and the quote waiting to be sent.
@@ -875,7 +864,19 @@ priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
         return
     }
     match name {
-        "put-back" => { s.out = false; s.landing = false; s.dragging_box = false; s.cap_dragging = false; save_box_pref(s); sync_under(mut s) }
+        "torn" => { s.out = true; s.dragging_box = true; s.box_has_pos = true; s.landing = false; sync_under(mut s) }
+        "carried" => { s.dragging_box = true; s.landing = box_over_landing(s, Mac.box_x(), Mac.box_y()) }
+        "dropped" => {
+            s.dragging_box = false
+            s.box_x = Mac.box_x()
+            // The place kept is that of the controls, not of the words above or below them.
+            s.box_y = Mac.box_y() + if s.box_grow_down { s.box_h - BOX_H_CLOSED } else { 0.0 }
+            if s.out && box_over_landing(s, Mac.box_x(), Mac.box_y()) { s.out = false }
+            s.landing = false
+            save_box_pref(s)
+            sync_under(mut s)
+        }
+        "put-back" => { s.out = false; s.landing = false; s.dragging_box = false; save_box_pref(s); sync_under(mut s) }
         "X" => end_voice(mut s)
         "N" => { settle_all(mut s); if_done(mut s) }
         "M" => if s.rec.len() > 0 { s.known = 1000000000000; label_ready(mut s); keep_voice(mut s); if_done(mut s) }
@@ -1045,114 +1046,12 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
             sync_box_words(mut s)
         }
         .BoxHoverCheck => sync_box_words(mut s)
-        .CapPress { x, y, w, h } => {
-            s.cap_down = true
-            s.cap_start_x = x
-            s.cap_start_y = y
-            s.cap_dx = 0.0
-            s.cap_dy = 0.0
-            s.cap_w = w
-            s.cap_h = h
-        }
-        .CapMove { x, y } => {
-            if s.cap_dragging {
-                let nx = Mac.mouse_x() - s.drag_grab_x
-                let ny = Mac.mouse_y() - s.drag_grab_y
-                let _ = Mac.move_box(nx, ny)
-                s.box_x = nx
-                s.box_y = ny
-                s.box_has_pos = true
-                s.landing = box_over_landing(s, nx, ny)
-                return
-            }
-            if !s.cap_down { return }
-            let dx = x - s.cap_start_x
-            let dy = y - s.cap_start_y
-            if !tear_ready(dx, dy) {
-                s.cap_dx = dx
-                s.cap_dy = dy
-            } else {
-                s.cap_down = false
-                s.cap_dx = 0.0
-                s.cap_dy = 0.0
-                s.out = true
-                s.dragging_box = true
-                s.cap_dragging = true
-                s.landing = false
-                let bw = current_box_w(s)
-                let grab_x = if s.cap_start_x > bw - 8.0 { bw - 8.0 } else if s.cap_start_x < 8.0 { 8.0 } else { s.cap_start_x }
-                let grab_y = if s.cap_h > s.cap_start_y { s.cap_h - s.cap_start_y } else { BOX_H_CLOSED * 0.5 }
-                s.drag_grab_x = grab_x
-                s.drag_grab_y = grab_y
-                let nx = Mac.mouse_x() - grab_x
-                let ny = Mac.mouse_y() - grab_y
-                s.box_x = nx
-                s.box_y = ny
-                s.box_has_pos = true
-                sync_under(mut s)
-                save_box_pref(s)
-                let _ = Mac.cursor(2)
-                let _ = Mac.move_box(nx, ny)
-            }
-        }
-        .CapRelease => {
-            s.cap_down = false
-            s.cap_dx = 0.0
-            s.cap_dy = 0.0
-            if s.cap_dragging {
-                s.cap_dragging = false
-                s.dragging_box = false
-                if s.cursor_hand { s.cursor_hand = false }
-                let _ = Mac.cursor(0)
-                if s.landing {
-                    s.out = false
-                    s.landing = false
-                    save_box_pref(s)
-                    sync_under(mut s)
-                } else {
-                    save_box_pref(s)
-                }
-            }
-        }
-        .BoxPress { x, y, h } => {
-            s.dragging_box = true
-            s.drag_grab_x = x
-            s.drag_grab_y = if h > y { h - y } else { BOX_H_CLOSED * 0.5 }
-            let _ = Mac.cursor(2)
-        }
-        .BoxMove { x, y, h } => {
-            if !s.dragging_box { return }
-            let dx = x - s.drag_grab_x
-            let dy = (if h > y { h - y } else { 0.0 }) - s.drag_grab_y
-            let nx = Mac.box_x() + dx
-            let ny = Mac.box_y() + dy
-            let _ = Mac.move_box(nx, ny)
-            s.box_x = nx
-            s.box_y = ny
-            s.box_has_pos = true
-            s.landing = box_over_landing(s, nx, ny)
-        }
-        .BoxRelease => {
-            if !s.dragging_box { return }
-            s.dragging_box = false
-            if s.cursor_hand { s.cursor_hand = false }
-            let _ = Mac.cursor(0)
-            if s.landing {
-                s.out = false
-                s.landing = false
-                save_box_pref(s)
-                sync_under(mut s)
-            } else {
-                save_box_pref(s)
-            }
-        }
         .CursorHand(on) => {
             if on != s.cursor_hand {
                 s.cursor_hand = on
                 let _ = Mac.cursor(if on { 1 } else { 0 })
             }
         }
-        .Drag => { let _ = Mac.drag_box() }
         .Stop => if s.recording { let _ = Mac.rec_stop(); s.recording = false; put_head(s) }
         .Play => if s.audio.len() > 0 { if s.at >= 0 { let _ = Mac.play_pause() } else { let f = s.audio.clone(); hear_from(mut s, 0.0, f) }; s.playing = Mac.play_on() == 1; s.at = Mac.play_at() }
         .PlayStop => { let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
@@ -1197,6 +1096,12 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
         s.want_quit = false
         cmds.quit()
         return
+    }
+    if s.ready {
+        let playing = !s.recording && s.rec.len() == 0 && (s.playing || s.at >= 0)
+        let (from, to) = scrub_span(playing, s.sound_len > 0)
+        let _ = Mac.grab(0, if capsule_visible(s.out) { capsule_width(s.recording, s.kind is .Speak, !s.recording && s.rec.len() > 0, playing, s.audio.len() > 0) } else { 0.0 }, from, to)
+        let _ = Mac.grab(1, current_box_w(s), from, to)
     }
     if s.to_box && s.ready {
         s.to_box = false
@@ -1389,6 +1294,8 @@ priv fn play_marks(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs
 
 /// Shows the window's states one after another, for photographs. try.sh takes them.
 priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    // `selftest drag` goes from the first picture straight to dragging.
+    if s.drag && s.ticks == 20 { s.ticks = 205 }
     match s.ticks {
         8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } }; say(s, "SHOT ready") }
         26 => { s.hover = 2; say(s, "SHOT hover") }
@@ -1424,25 +1331,24 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
         152 => { s.playing = false; s.at = 0 - 1; s.recording = true; s.kind = .Listen; s.seconds = 76; s.level = 55; say(s, "SHOT listening") }
         170 => { s.kind = .Speak; s.seconds = 12; s.level = 45; say(s, "SHOT speaking") }
         188 => { s.recording = false; s.playing = true; s.at = 65; s.sound_len = 840; s.dark = false; let _ = Mac.theme(0); say(s, "SHOT playing_light") }
-        206 => {
-            s.playing = false
-            s.at = 0 - 1
-            s.dark = true
-            let _ = Mac.theme(1)
-            s.out = true
-            ensure_box_pos(mut s)
-            sync_under(mut s)
-            sync_box_words(mut s)
-        }
-        214 => { let _ = Mac.probe(15, "SHOT out_idle") }
-        232 => {
-            let _ = Mac.probe(16, "drag before=${Mac.box_x().to_i64()},${Mac.box_y().to_i64()}")
-            let _ = Mac.probe(14, "down 4,24")
-        }
-        235 => { let _ = Mac.probe(14, "move 44,4") }
-        238 => { let _ = Mac.probe(14, "move 44,4") }
-        241 => { let _ = Mac.probe(14, "up 4,24") }
-        245 => { let _ = Mac.probe(16, "drag after=${Mac.box_x().to_i64()},${Mac.box_y().to_i64()}") }
+        206 => { s.playing = false; s.at = 0 - 1; s.dark = true; let _ = Mac.theme(1) }
+        // Drags the capsule out by its Listen button, which must not start listening, then puts it back and takes it out again.
+        210 => { let _ = Mac.probe(17, "down 390,676") }
+        212 => { let _ = Mac.probe(17, "move 420,640") }
+        213 => { let _ = Mac.probe(17, "move 700,500") }
+        216 => { let _ = Mac.probe(17, "up 700,500") }
+        219 => { let _ = Mac.probe(16, "OUT out=${s.out} listening=${s.recording} box=${Mac.box_x().to_i64()},${Mac.box_y().to_i64()} page=${Mac.page_x().to_i64()},${Mac.page_y().to_i64()}"); let _ = Mac.probe(15, "SHOT out_idle") }
+        232 => { let _ = Mac.probe(14, "down 100,24") }
+        234 => { let _ = Mac.probe(14, "move ${Mac.page_x() + 380.0 - Mac.box_x()},${48.0 - (Mac.page_y() + 60.0 - Mac.box_y())}") }
+        236 => { let _ = Mac.probe(16, "OVER landing=${s.landing} out=${s.out}") }
+        237 => { let _ = Mac.probe(14, "up 100,24") }
+        240 => { let _ = Mac.probe(16, "BACK out=${s.out}") }
+        242 => { let _ = Mac.probe(17, "down 280,676") }
+        243 => { let _ = Mac.probe(17, "up 280,676") }
+        245 => { let _ = Mac.probe(16, "CLICK playing=${s.playing} out=${s.out}"); let _ = Mac.play_stop() }
+        246 => { let _ = Mac.probe(17, "down 390,676") }
+        247 => { let _ = Mac.probe(17, "move 600,600") }
+        248 => { let _ = Mac.probe(17, "up 600,600") }
         250 => {
             s.recording = true
             s.kind = .Listen
@@ -1577,7 +1483,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         let n = Mac.folder(mut raw)
         if n <= 0 { return 1u8 }
         let dir = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => { return 1u8 } }
-        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, marks: std.os.args().len() > 1 && std.os.args()[1] == "marks", look: std.os.args().len() > 1 && std.os.args()[1] == "look", names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1, reduce: Mac.reduce() == 1, last_kind: kind_of(Mac.kind_get()) }
+        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, marks: std.os.args().len() > 1 && std.os.args()[1] == "marks", look: std.os.args().len() > 1 && (std.os.args()[1] == "look" || std.os.args()[1] == "drag"), drag: std.os.args().len() > 1 && std.os.args()[1] == "drag", names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1, reduce: Mac.reduce() == 1, last_kind: kind_of(Mac.kind_get()) }
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) {}
@@ -1598,6 +1504,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         }
         finish(mut s)
         keep(mut s)
+        let _ = Mac.leave()
         0u8
     }
 }
