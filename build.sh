@@ -3,6 +3,11 @@
 set -e
 cd "$(dirname "$0")"
 app=${1:-build/Notebook.app}
+# Opening an app that is already running only brings the old version forward.
+if pgrep -qf "$PWD/$app/Contents/MacOS/"; then
+  echo "Notebook is open. Quit it with Command-Q, then run this again."
+  exit 1
+fi
 engine=${WHISPER_BLOOD:-$HOME/Developer/whisper.blood}   # needs the `listen` command
 models="$HOME/Library/Application Support/Notebook/models"
 mkdir -p $app/Contents/MacOS $app/Contents/Resources "$models"
