@@ -80,7 +80,7 @@ pub fn Words.fix(w: Words, text: str) -> str {
             }
             if !same { continue }
             let big = words[i].byte(0) >= 65u8 && words[i].byte(0) <= 90u8 && starts_sentence(out)
-            if used > 0 { let _ = out.pop() catch { std.NotFound { .. } => "" } }
+            if used > 0 && out.len() > 0 { out.truncate(out.len() - 1) }
             out.push("${if big { capital(f.want) } else { f.want.clone() }}${ending(words[i + n - 1])}")
             used = n
         }

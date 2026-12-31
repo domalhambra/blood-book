@@ -1,0 +1,162 @@
+/// Parses raw event strings from the Objective-C bridge into typed events and decodes bridge UTF-8.
+/// Applying events to app state belongs to the feature files.
+namespace bloodbook
+
+/// A parsed event posted by the Objective-C bridge.
+@derive(Eq)
+pub enum BridgeEvent {
+    KeyDown
+    KeyUp
+    KeyEsc
+    DictHeard { line: str }
+    DictQuickEnd
+    DictNoExact
+    DictError { msg: str }
+    DictTyped
+    DictTypeFailed
+    Heard { line: str }
+    VoiceEnd
+    FixStopped
+    Turn { line: str }
+    SpeakersEnd
+    Named { old: str, new: str }
+    KindPicked { kind: Kind }
+    WordList { name: str }
+    WordListClear
+    OpenList
+    HearFrom { at: f32, file: str }
+    Error { msg: str }
+    Sent { msg: str }
+    SelectionChanged
+    TakeQuote { send: bool, which: i32 }
+    ToggleLight
+    ShowLights
+    BoxTorn
+    BoxCarried
+    BoxDropped
+    BoxPutBack
+    AppMoved
+    PageEdited
+    AppFront
+    Find
+    Rename
+    Trash
+    NextNote
+    PrevNote
+    ShowMore
+    DropAudio
+    Quit
+    TrayToggle
+    TrayCatch
+    TrayBox
+    Unknown { raw: str }
+}
+
+/// Decodes UTF-8 bytes from the bridge, returning `.None` if they are malformed.
+pub fn decode_utf8(raw: [u8]) -> Option<str> {
+    try { .Some(std.text.from_utf8_slice(raw)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Decodes bridge bytes and records a one-time notice if they are not valid UTF-8.
+pub fn read_utf8_once(raw: [u8], mut warned: bool, mut notice: str) -> str {
+    match decode_utf8(raw) {
+        .Some(text) => text
+        .None => {
+            if !warned {
+                warned = true
+                notice = "Some text from macOS could not be read as UTF-8."
+            }
+            ""
+        }
+    }
+}
+
+/// Splits a `named <old>\t<new>` event on the tab separator.
+priv fn parse_named(raw: str) -> BridgeEvent {
+    for i in 6u64..raw.len() {
+        if raw.byte(i) == 9u8 {
+            return .Named { old: raw[6..i].clone(), new: raw[i + 1..raw.len()].clone() }
+        }
+    }
+    .Unknown { raw: raw.clone() }
+}
+
+/// Parses a `take-copy <which>` or `take-send <which>` event.
+priv fn parse_take(raw: str) -> BridgeEvent {
+    let parts = split(raw)
+    if parts.len() != 2 { return .Unknown { raw: raw.clone() } }
+    let which = if parts[1] == "-1" { 0 - 1 } else { (std.num.parse_u64(parts[1]) ?? 0).to_i32() }
+    .TakeQuote { send: parts[0] == "take-send", which }
+}
+
+/// Parses a `hear <seconds> <file>` event.
+priv fn parse_hear(raw: str) -> BridgeEvent {
+    let parts = split(raw)
+    if parts.len() != 3 { return .Unknown { raw: raw.clone() } }
+    let at = (std.num.parse_u64(parts[1]) ?? 0).to_f32()
+    .HearFrom { at, file: parts[2].clone() }
+}
+
+/// Parses a prefixed event that carries an argument after its tag.
+priv fn parse_prefixed(raw: str) -> Option<BridgeEvent> {
+    if raw.starts_with("dP ") || raw.starts_with("dF ") || raw.starts_with("dC ") {
+        return .Some(.DictHeard { line: raw[1..raw.len()].clone() })
+    }
+    if raw.starts_with("dE ") { return .Some(.DictError { msg: raw[3..raw.len()].clone() }) }
+    if raw.starts_with("P ") || raw.starts_with("F ") || raw.starts_with("C ") {
+        return .Some(.Heard { line: raw.clone() })
+    }
+    if raw.starts_with("E ") { return .Some(.Error { msg: raw[2..raw.len()].clone() }) }
+    if raw.starts_with("sent ") { return .Some(.Sent { msg: raw[5..raw.len()].clone() }) }
+    if raw == "sel" || raw.starts_with("sel ") { return .Some(.SelectionChanged) }
+    if raw.starts_with("take-") { return .Some(parse_take(raw)) }
+    if raw.starts_with("D ") { return .Some(.Turn { line: raw.clone() }) }
+    if raw.starts_with("named ") { return .Some(parse_named(raw)) }
+    if raw.starts_with("kind ") {
+        let kind: Kind = if raw == "kind 1" { .Speak } else if raw == "kind 3" { .Call } else { .Listen }
+        return .Some(.KindPicked { kind })
+    }
+    if raw.starts_with("words ") { return .Some(.WordList { name: raw[6..raw.len()].clone() }) }
+    if raw.starts_with("hear ") { return .Some(parse_hear(raw)) }
+    .None
+}
+
+/// Parses one raw event string from the bridge into a typed `BridgeEvent`.
+pub fn parse_event(raw: str) -> BridgeEvent {
+    if parse_prefixed(raw) is .Some(ev) { return ev }
+    match raw {
+        "key down" => .KeyDown
+        "key up" => .KeyUp
+        "key esc" => .KeyEsc
+        "dX" => .DictQuickEnd
+        "dN" => .DictNoExact
+        "dT 1" => .DictTyped
+        "dT 0" => .DictTypeFailed
+        "torn" => .BoxTorn
+        "carried" => .BoxCarried
+        "dropped" => .BoxDropped
+        "put-back" => .BoxPutBack
+        "X" => .VoiceEnd
+        "N" => .FixStopped
+        "M" => .SpeakersEnd
+        "edit" => .PageEdited
+        "light" => .ToggleLight
+        "words" => .WordListClear
+        "open-list" => .OpenList
+        "quit" => .Quit
+        "lights" => .ShowLights
+        "more" => .ShowMore
+        "drop-audio" => .DropAudio
+        "tray-toggle" => .TrayToggle
+        "tray-catch" => .TrayCatch
+        "tray-box" => .TrayBox
+        "moved" => .AppMoved
+        "front" => .AppFront
+        "find" => .Find
+        "rename" => .Rename
+        "trash" => .Trash
+        "next" => .NextNote
+        "back" => .PrevNote
+        _ => .Unknown { raw: raw.clone() }
+    }
+}

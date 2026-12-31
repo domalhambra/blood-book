@@ -1,0 +1,66 @@
+/// Tests for bridge event parsing and bridge UTF-8 decoding.
+namespace bloodbook
+
+test "parses dictation bridge events" {
+    assert parse_event("key down") == .KeyDown
+    assert parse_event("key up") == .KeyUp
+    assert parse_event("key esc") == .KeyEsc
+    assert parse_event("dP 0 500 hello") == .DictHeard { line: "P 0 500 hello" }
+    assert parse_event("dF 0 500 hello") == .DictHeard { line: "F 0 500 hello" }
+    assert parse_event("dC 0 hello.") == .DictHeard { line: "C 0 hello." }
+    assert parse_event("dX") == .DictQuickEnd
+    assert parse_event("dN") == .DictNoExact
+    assert parse_event("dE mic busy") == .DictError { msg: "mic busy" }
+    assert parse_event("dT 1") == .DictTyped
+    assert parse_event("dT 0") == .DictTypeFailed
+}
+
+test "parses recording and speaker bridge events" {
+    assert parse_event("P 100 400 hi") == .Heard { line: "P 100 400 hi" }
+    assert parse_event("F 100 400 hi") == .Heard { line: "F 100 400 hi" }
+    assert parse_event("C 100 hi.") == .Heard { line: "C 100 hi." }
+    assert parse_event("X") == .VoiceEnd
+    assert parse_event("N") == .FixStopped
+    assert parse_event("D 0 500 1") == .Turn { line: "D 0 500 1" }
+    assert parse_event("M") == .SpeakersEnd
+    assert parse_event("named Speaker 1\tAnn") == .Named { old: "Speaker 1", new: "Ann" }
+    assert parse_event("kind 1") == .KindPicked { kind: .Speak }
+    assert parse_event("kind 2") == .KindPicked { kind: .Listen }
+    assert parse_event("kind 3") == .KindPicked { kind: .Call }
+    assert parse_event("words Words for Optics") == .WordList { name: "Words for Optics" }
+    assert parse_event("words") == .WordListClear
+    assert parse_event("open-list") == .OpenList
+    assert parse_event("hear 12 audio/a.aac") == .HearFrom { at: 12.0, file: "audio/a.aac" }
+}
+
+test "parses ui and unknown bridge events" {
+    assert parse_event("sel") == .SelectionChanged
+    assert parse_event("sel 1") == .SelectionChanged
+    assert parse_event("take-copy -1") == .TakeQuote { send: false, which: 0 - 1 }
+    assert parse_event("take-send 2") == .TakeQuote { send: true, which: 2 }
+    assert parse_event("E broken") == .Error { msg: "broken" }
+    assert parse_event("sent Done") == .Sent { msg: "Done" }
+    assert parse_event("torn") == .BoxTorn
+    assert parse_event("carried") == .BoxCarried
+    assert parse_event("dropped") == .BoxDropped
+    assert parse_event("put-back") == .BoxPutBack
+    assert parse_event("tray-toggle") == .TrayToggle
+    assert parse_event("tray-catch") == .TrayCatch
+    assert parse_event("tray-box") == .TrayBox
+    assert parse_event("typo-event") == .Unknown { raw: "typo-event" }
+    assert parse_event("named missing-tab") == .Unknown { raw: "named missing-tab" }
+}
+
+test "decodes bridge UTF-8 and warns only once" {
+    let warned = false
+    let notice = ""
+    let good = read_utf8_once([104u8, 105u8], mut warned, mut notice)
+    assert good == "hi" && !warned && notice.len() == 0
+
+    let bad = read_utf8_once([0xffu8, 0xfeu8], mut warned, mut notice)
+    assert bad == "" && warned && notice.len() > 0
+
+    notice = "Keep this message"
+    let bad2 = read_utf8_once([0x80u8], mut warned, mut notice)
+    assert bad2 == "" && warned && notice == "Keep this message"
+}
