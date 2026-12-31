@@ -8,14 +8,8 @@
 #include <signal.h>
 #include "bridge.h"
 #include "sound.h"
+#import "source.h"
 
-enum { RATE = 16000, BLOCK = 1600 };
-
-// One source of sound, converted to 16 kHz mono and waiting to be mixed. Used only on g_q.
-@interface Source : NSObject
-@property NSMutableData *waiting;
-@property AVAudioConverter *conv;
-@end
 @implementation Source
 - (instancetype)init { if ((self = [super init])) _waiting = [NSMutableData new]; return self; }
 - (void)take:(AVAudioPCMBuffer *)in {
@@ -128,8 +122,7 @@ static void mix(void) {
     }
 }
 
-// Runs a helper program and hands each line it prints to `line`, on the main thread.
-static NSTask *run(NSString *exe, NSArray<NSString *> *args, NSFileHandle **to, void (^line)(NSString *), void (^end)(void)) {
+NSTask *nb_run(NSString *exe, NSArray<NSString *> *args, NSFileHandle **to, void (^line)(NSString *), void (^end)(void)) {
     NSTask *t = [NSTask new];
     t.executableURL = [NSURL fileURLWithPath:exe];
     t.arguments = args;
@@ -161,7 +154,7 @@ static bool start_engine(void) {
     NSString *model = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Notebook/models/ggml-base.en.bin"];
     if (!exe || ![NSFileManager.defaultManager fileExistsAtPath:model]) return false;
     NSFileHandle *to = nil;
-    g_engine = run(exe, @[ @"listen", model ], &to, ^(NSString *s) { nb_post(s); }, ^{ nb_post(@"X"); });
+    g_engine = nb_run(exe, @[ @"listen", model ], &to, ^(NSString *s) { nb_post(s); }, ^{ nb_post(@"X"); });
     g_to_engine = to;
     return g_engine != nil;
 }
@@ -174,7 +167,7 @@ int32_t nb_fix_start(void) {
     if (!g_fix_q) g_fix_q = dispatch_queue_create("notebook.fix", DISPATCH_QUEUE_SERIAL);
     int mine = ++g_fix_run;
     NSFileHandle *to = nil;
-    g_fixer = run(py, @[ script ], &to, ^(NSString *s) { if (mine == g_fix_run) nb_post(s); }, ^{
+    g_fixer = nb_run(py, @[ script ], &to, ^(NSString *s) { if (mine == g_fix_run) nb_post(s); }, ^{
         if (mine != g_fix_run) return;
         g_fixer = nil;
         nb_post(@"N");
@@ -228,7 +221,7 @@ static bool start_who(bool call) {
     if (!g_who_q) g_who_q = dispatch_queue_create("notebook.who", DISPATCH_QUEUE_SERIAL);
     int mine = ++g_who_run;
     NSFileHandle *to = nil;
-    g_who = run(exe, @[ model, call ? @"call" : @"mono" ], &to, ^(NSString *s) { if (mine == g_who_run) nb_post(s); }, ^{ if (mine == g_who_run) { g_who = nil; nb_post(@"M"); } });
+    g_who = nb_run(exe, @[ model, call ? @"call" : @"mono" ], &to, ^(NSString *s) { if (mine == g_who_run) nb_post(s); }, ^{ if (mine == g_who_run) { g_who = nil; nb_post(@"M"); } });
     g_to_who = to;
     return g_who != nil;
 }
