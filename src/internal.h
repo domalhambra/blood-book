@@ -103,3 +103,96 @@ static inline void nb_each_match(NSString *pattern, NSString *text, void (^use)(
         use(m);
     }];
 }
+
+// ---- Shared UI classes owned by margin.m
+
+// A quiet borderless button with a 0.08 s hover tint.
+@interface NBHoverButton : NSButton
+@property (nonatomic) CGFloat radius;
+@property (nonatomic) BOOL hovered;
+@property (nonatomic) NSTrackingArea *track;
+- (void)refreshTint:(BOOL)animate;
+@end
+
+// One speaker-and-time entry drawn in the left margin of the page.
+@interface NBMarginItem : NSObject
+@property NSRange prefixRange;
+@property NSRange nameRange;
+@property NSRange timeRange;
+@property NSString *name;
+@property NSString *timeText;
+@property NSString *seconds;
+@property NSRect nameRect;
+@property NSRect timeRect;
+@end
+
+// ---- Internal cross-file functions (state stays static in its owning file)
+
+// Owned by window.m: window lookup and theme colors.
+NSWindow *nb_main_window(void);
+NSWindow *nb_box_window(void);
+bool nb_is_dark(void);
+NSColor *nb_ink_color(void);
+NSColor *nb_mute_color(void);
+NSColor *nb_hover_color(void);
+NSColor *nb_mark_color(void);
+NSColor *nb_swatch_color(void);
+double nb_hover_speed(void);
+
+// Owned by page.m: text view, styling, and text helpers.
+void nb_page_attach(NSWindow *win);
+NSTextView *nb_page_view(void);
+NSScrollView *nb_scroll_view(void);
+id<NSTextViewDelegate, NSTextStorageDelegate, NSLayoutManagerDelegate> nb_page_delegate(void);
+NSDictionary *nb_page_base_style(void);
+void nb_page_style_storage(NSTextStorage *ts);
+void nb_page_style(void);
+void nb_page_show_marks(void);
+void nb_page_swap(NSRange range, NSString *replacement);
+NSString *nb_page_plain(NSString *text, NSRange range);
+NSString *nb_page_clean(NSString *text, NSRange sel);
+NSUInteger nb_page_prefix_len_at(NSString *text, NSUInteger paraLoc);
+NSUInteger nb_page_first_visible_pos(NSString *text);
+NSRange nb_page_first_audio_range(void);
+CGFloat nb_page_top_inset(void);
+CGFloat nb_page_bottom_inset(void);
+void nb_page_layout_insets(void);
+bool nb_page_is_mouse_down(void);
+void nb_page_set_loading(bool loading);
+void nb_page_refresh_theme(bool dark);
+
+// Owned by margin.m: heading, margin overlay, hover pill, and speaker naming popover.
+void nb_margin_attach(NSTextView *page);
+void nb_margin_set_items(NSArray<NBMarginItem *> *items);
+void nb_margin_update_rects(void);
+void nb_margin_place(bool force);
+void nb_margin_layout_head(CGFloat width);
+void nb_margin_refresh_theme(void);
+void nb_margin_update_head_lights(void);
+NSString *nb_margin_title(void);
+NSView *nb_margin_head_lights_button(void);
+bool nb_margin_handle_mouse_moved(NSTextView *page, NSPoint point);
+void nb_margin_clear_hover(void);
+bool nb_margin_handle_mouse_down(NSTextView *page, NSPoint point);
+void nb_margin_ask_name(NSUInteger at);
+void nb_margin_rename_all(NSString *oldName, NSString *newName);
+void nb_margin_rename_one(NSUInteger at, NSString *newName);
+NSPopover *nb_margin_naming_popover(void);
+NSTextField *nb_margin_naming_field(void);
+
+// Owned by highlights.m: selection tracking, highlight marks, and popover.
+void nb_highlights_post_sel_if_changed(void);
+void nb_highlights_light_up(NSTextStorage *ts, NSRange sel, bool byHand);
+int32_t nb_highlights_last_sel(void);
+void nb_highlights_close_popover(void);
+
+// Owned by live.m: live voice transcript storage.
+NSTextStorage *nb_live_storage(void);
+void nb_live_change(NSRange range, NSAttributedString *replacement);
+void nb_live_did_edit(NSTextStorage *ts, NSTextStorageEditActions actions, NSRange range, NSInteger delta);
+
+// Owned by floating.m: mouse drag interception for the capsule and floating box.
+void nb_watch_drags(void);
+
+// Owned by desk.m: self-test menu inspection and triggering.
+void nb_probe_menu(const char *title);

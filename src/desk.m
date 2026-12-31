@@ -1,4 +1,5 @@
-// The Mac around the window: menus, the menu bar icon, and plain facts about files and settings.
+// Menus, menu bar icon, note folder and trash, date formatting, audio duration, and saved preferences.
+// Leaves window layout to window.m and audio recording to sound.m.
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #include <fcntl.h>
@@ -6,38 +7,32 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#import "bridge.h"
+#import "desk.h"
 #import "dictate.h"
+#import "events.h"
+#import "internal.h"
 
-static NSString *str(const uint8_t *s, size_t n) { return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @""; }
-static int64_t give(NSString *t, uint8_t *buf, size_t len) {
-    NSData *d = [t dataUsingEncoding:NSUTF8StringEncoding];
-    if (d.length > len) return -2;
-    memcpy(buf, d.bytes, d.length);
-    return (int64_t)d.length;
-}
+static const CGFloat NBMenuScreenPad = 8.0;
+static const int32_t NBDefaultRecordKind = 2; // Listen
+static const size_t NBAdtsMinHeaderBytes = 7;
 
-static NSWindow *main_window(void) {
-    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"BloodBook"]) return w;
-    return nil;
-}
-
-static int32_t g_test_kind = 2;
+static int32_t g_test_kind = NBDefaultRecordKind;
 static NSStatusItem *g_tray;
 static uint32_t g_tray_state = UINT32_MAX;
 static int32_t g_tray_kind = -1;
 static NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *g_len_cache;
 
-@interface DeskTarget : NSObject <NSMenuDelegate>
+// Target and delegate for BloodBook's pop-up and menu bar menus.
+@interface NBDeskTarget : NSObject <NSMenuDelegate>
 @end
-@implementation DeskTarget
+@implementation NBDeskTarget
 - (void)post:(NSMenuItem *)item {
     if ([item.representedObject isKindOfClass:NSString.class]) nb_post(item.representedObject);
 }
 - (void)openWindow:(id)sender {
     (void)sender;
     [NSApp activate];
-    NSWindow *w = main_window();
+    NSWindow *w = nb_main_window();
     if (!w) return;
     if (w.miniaturized) [w deminiaturize:nil];
     [w makeKeyAndOrderFront:nil];
@@ -87,38 +82,37 @@ static NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *g_len_cache;
 }
 @end
 
-static DeskTarget *target(void) {
-    static DeskTarget *t;
-    if (!t) t = [DeskTarget new];
+static NBDeskTarget *menu_target(void) {
+    static NBDeskTarget *t;
+    if (!t) t = [NBDeskTarget new];
     return t;
 }
 
 static NSMenuItem *menu_item(NSString *title, NSString *event, NSString *key, NSEventModifierFlags mods) {
     NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:title action:@selector(post:) keyEquivalent:key ?: @""];
     it.keyEquivalentModifierMask = mods;
-    it.target = target();
+    it.target = menu_target();
     it.representedObject = event;
     return it;
 }
 
-static void pop_menu(NSMenu *m, NSWindow *w, NSPoint pt, BOOL upward) {
-    NSView *v = w.contentView;
-    [m update];
-    NSSize sz = m.size;
+static void pop_menu(NSMenu *menu, NSWindow *win, NSPoint pt, BOOL upward) {
+    NSView *v = win.contentView;
+    [menu update];
+    NSSize sz = menu.size;
     if (upward) pt = NSMakePoint(pt.x - sz.width / 2.0, pt.y + sz.height);
-    NSScreen *scr = w.screen ?: NSScreen.mainScreen;
+    NSScreen *scr = win.screen ?: NSScreen.mainScreen;
     if (scr) {
         NSRect vis = scr.visibleFrame;
-        NSPoint sp = [w convertPointToScreen:[v convertPoint:pt toView:nil]];
-        CGFloat pad = 8.0;
-        sp.x = MIN(MAX(sp.x, NSMinX(vis) + pad), MAX(NSMinX(vis) + pad, NSMaxX(vis) - sz.width - pad));
-        sp.y = MIN(MAX(sp.y, NSMinY(vis) + sz.height + pad), NSMaxY(vis) - pad);
-        pt = [v convertPoint:[w convertPointFromScreen:sp] fromView:nil];
+        NSPoint sp = [win convertPointToScreen:[v convertPoint:pt toView:nil]];
+        sp.x = MIN(MAX(sp.x, NSMinX(vis) + NBMenuScreenPad), MAX(NSMinX(vis) + NBMenuScreenPad, NSMaxX(vis) - sz.width - NBMenuScreenPad));
+        sp.y = MIN(MAX(sp.y, NSMinY(vis) + sz.height + NBMenuScreenPad), NSMaxY(vis) - NBMenuScreenPad);
+        pt = [v convertPoint:[win convertPointFromScreen:sp] fromView:nil];
     }
-    [m popUpMenuPositioningItem:nil atLocation:pt inView:v];
+    [menu popUpMenuPositioningItem:nil atLocation:pt inView:v];
 }
 
-NSMenu *nb_build_menu_record(uint32_t kind, const uint8_t *lists, size_t n) {
+static NSMenu *build_menu_record(uint32_t kind, const uint8_t *lists, size_t n) {
     NSMenu *m = [[NSMenu alloc] initWithTitle:@"What to record"];
     struct { uint32_t k; NSString *title; NSString *sub; NSString *sym; } kinds[3] = {
         { 2, @"Listen", @"What this Mac is playing", @"speaker.wave.2" },
@@ -138,20 +132,18 @@ NSMenu *nb_build_menu_record(uint32_t kind, const uint8_t *lists, size_t n) {
     NSMenuItem *none = menu_item(@"None", @"words", nil, 0);
     [m addItem:none];
 
-    BOOL has_list = NO;
-    NSString *raw = str(lists, n);
-    for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
+    BOOL hasList = NO;
+    for (NSString *line in [nb_str(lists, n) componentsSeparatedByString:@"\n"]) {
         if (!line.length) continue;
         BOOL active = [line hasPrefix:@"*"];
         NSString *name = active ? [line substringFromIndex:1] : line;
         if (!name.length) continue;
         NSMenuItem *it = menu_item(name, [NSString stringWithFormat:@"words %@", name], nil, 0);
-        if (active) { it.state = NSControlStateValueOn; has_list = YES; }
+        if (active) { it.state = NSControlStateValueOn; hasList = YES; }
         [m addItem:it];
     }
-    none.state = has_list ? NSControlStateValueOff : NSControlStateValueOn;
-
-    if (has_list) {
+    none.state = hasList ? NSControlStateValueOff : NSControlStateValueOn;
+    if (hasList) {
         [m addItem:[NSMenuItem separatorItem]];
         [m addItem:menu_item(@"Edit this word list", @"open-list", nil, 0)];
     }
@@ -159,29 +151,26 @@ NSMenu *nb_build_menu_record(uint32_t kind, const uint8_t *lists, size_t n) {
 }
 
 int32_t nb_menu_record(float x, float y, uint32_t kind, const uint8_t *lists, size_t n) {
-    NSWindow *w = main_window();
+    NSWindow *w = nb_main_window();
     if (!w || !w.contentView) return -1;
-    NSMenu *m = nb_build_menu_record(kind, lists, n);
-    NSPoint pt = NSMakePoint(x, w.contentView.bounds.size.height - y);
-    pop_menu(m, w, pt, YES);
+    NSMenu *m = build_menu_record(kind, lists, n);
+    pop_menu(m, w, NSMakePoint(x, w.contentView.bounds.size.height - y), YES);
     return 0;
 }
 
 int32_t nb_menu_record_box(float x, float y, uint32_t kind, const uint8_t *lists, size_t n, uint32_t put_back) {
-    NSWindow *w = nil;
-    for (NSWindow *cand in NSApp.windows) if ([cand.title isEqualToString:@"BloodBook box"]) { w = cand; break; }
+    NSWindow *w = nb_box_window();
     if (!w || !w.contentView) return -1;
-    NSMenu *m = nb_build_menu_record(kind, lists, n);
+    NSMenu *m = build_menu_record(kind, lists, n);
     if (put_back) {
         [m addItem:[NSMenuItem separatorItem]];
         [m addItem:menu_item(@"Put back", @"put-back", nil, 0)];
     }
-    NSPoint pt = NSMakePoint(x, w.contentView.bounds.size.height - y);
-    pop_menu(m, w, pt, YES);
+    pop_menu(m, w, NSMakePoint(x, w.contentView.bounds.size.height - y), YES);
     return 0;
 }
 
-NSMenu *nb_build_menu_more(uint32_t audio) {
+static NSMenu *build_menu_more(uint32_t audio) {
     NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
     [m addItem:menu_item(@"Rename", @"rename", @"r", NSEventModifierFlagCommand)];
     if (audio == 1) [m addItem:menu_item(@"Delete audio, keep the text", @"drop-audio", nil, 0)];
@@ -191,8 +180,8 @@ NSMenu *nb_build_menu_more(uint32_t audio) {
 }
 
 int32_t nb_menu_more(float x, float y, uint32_t audio) {
-    NSMenu *m = nb_build_menu_more(audio);
-    NSWindow *w = main_window();
+    NSMenu *m = build_menu_more(audio);
+    NSWindow *w = nb_main_window();
     if (x == 0 && y == 0) {
         NSPoint sp = NSEvent.mouseLocation;
         if (w && w.contentView) {
@@ -204,25 +193,24 @@ int32_t nb_menu_more(float x, float y, uint32_t audio) {
         return 0;
     }
     if (!w || !w.contentView) return -1;
-    NSPoint pt = NSMakePoint(x, w.contentView.bounds.size.height - y);
-    pop_menu(m, w, pt, NO);
+    pop_menu(m, w, NSMakePoint(x, w.contentView.bounds.size.height - y), NO);
     return 0;
 }
 
 static NSMenuItem *dictation_submenu_item(void) {
     NSMenu *sub = [[NSMenu alloc] initWithTitle:@"Dictation"];
     sub.autoenablesItems = NO;
-    sub.delegate = target();
-    [target() menuNeedsUpdate:sub];
+    sub.delegate = menu_target();
+    [menu_target() menuNeedsUpdate:sub];
     NSMenuItem *root = [[NSMenuItem alloc] initWithTitle:@"Dictation" action:nil keyEquivalent:@""];
     root.submenu = sub;
     return root;
 }
 
-NSMenu *nb_build_menu_tray(uint32_t state) {
-    NSMenu *m = [[NSMenu alloc] initWithTitle:@"BloodBook"];
+static NSMenu *build_menu_tray(uint32_t state) {
+    NSMenu *m = [[NSMenu alloc] initWithTitle:NBWindowTitle];
     NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"Open BloodBook" action:@selector(openWindow:) keyEquivalent:@""];
-    open.target = target();
+    open.target = menu_target();
     if (state == 0) {
         int32_t k = nb_kind_get();
         NSString *go = k == 1 ? @"Start speaking" : k == 3 ? @"Record a call" : @"Start listening";
@@ -248,7 +236,7 @@ NSMenu *nb_build_menu_tray(uint32_t state) {
 
 static NSImage *tray_icon(BOOL recording) {
     if (!recording) {
-        NSImage *img = [NSImage imageWithSystemSymbolName:@"waveform" accessibilityDescription:@"BloodBook"];
+        NSImage *img = [NSImage imageWithSystemSymbolName:@"waveform" accessibilityDescription:NBWindowTitle];
         img.template = YES;
         return img;
     }
@@ -264,43 +252,44 @@ static NSImage *tray_icon(BOOL recording) {
         return YES;
     }];
     img.template = NO;
-    img.accessibilityDescription = @"BloodBook";
+    img.accessibilityDescription = NBWindowTitle;
     return img;
 }
 
 int32_t nb_tray(uint32_t state) {
     if (!g_tray) {
         g_tray = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-        g_tray.button.toolTip = @"BloodBook";
-        g_tray.button.accessibilityLabel = @"BloodBook";
+        g_tray.button.toolTip = NBWindowTitle;
+        g_tray.button.accessibilityLabel = NBWindowTitle;
     }
     int32_t k = nb_kind_get();
     if (state != g_tray_state || (state == 0 && k != g_tray_kind)) {
         g_tray_state = state;
         g_tray_kind = k;
         g_tray.button.image = tray_icon(state != 0);
-        g_tray.menu = nb_build_menu_tray(state);
+        g_tray.menu = build_menu_tray(state);
     }
     return 0;
 }
 
-static NSDateFormatter *posix_fmt(NSString *format) {
+static NSDateFormatter *posix_formatter(NSString *format) {
     NSDateFormatter *f = [NSDateFormatter new];
     f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     f.dateFormat = format;
     return f;
 }
 
+// Walks ADTS frames to compute duration accurately for raw AAC stream files.
 static int32_t adts_seconds(const uint8_t *p, size_t len) {
     static const int rates[16] = {
         96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
         16000, 12000, 11025, 8000, 7350, 0, 0, 0
     };
-    if (len < 7 || p[0] != 0xFF || (p[1] & 0xF6) != 0xF0) return -1;
+    if (len < NBAdtsMinHeaderBytes || p[0] != 0xFF || (p[1] & 0xF6) != 0xF0) return -1;
     size_t off = 0;
     double secs = 0.0;
     uint64_t frames = 0;
-    while (off + 7 <= len) {
+    while (off + NBAdtsMinHeaderBytes <= len) {
         if (p[off] != 0xFF || (p[off + 1] & 0xF6) != 0xF0) break;
         int sr = rates[(p[off + 2] >> 2) & 0x0F];
         if (sr == 0) break;
@@ -316,7 +305,7 @@ static int32_t adts_seconds(const uint8_t *p, size_t len) {
 }
 
 int32_t nb_sound_len(const uint8_t *path, size_t n) {
-    NSString *p = str(path, n);
+    NSString *p = nb_str(path, n);
     if (!p.length) return -1;
     struct stat st;
     if (stat(p.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) return -1;
@@ -344,7 +333,7 @@ int32_t nb_sound_len(const uint8_t *path, size_t n) {
     return secs;
 }
 
-NSString *nb_format_heard(NSString *path, int32_t secs, NSDate *now) {
+static NSString *format_heard(NSString *path, int32_t secs, NSDate *now) {
     NSString *base = path.lastPathComponent;
     NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^(\\d{4})-(\\d{2})-(\\d{2})-(\\d{2})(\\d{2})(\\d{2})(?:-([A-Za-z]+))?" options:0 error:nil];
     NSTextCheckingResult *m = [re firstMatchInString:base options:0 range:NSMakeRange(0, base.length)];
@@ -362,8 +351,7 @@ NSString *nb_format_heard(NSString *path, int32_t secs, NSDate *now) {
         d = [cal dateFromComponents:c];
         if ([m rangeAtIndex:7].location != NSNotFound) kind = [base substringWithRange:[m rangeAtIndex:7]].lowercaseString;
     } else {
-        NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
-        d = attrs[NSFileModificationDate];
+        d = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil][NSFileModificationDate];
     }
     if (!d) return @"";
 
@@ -372,19 +360,17 @@ NSString *nb_format_heard(NSString *path, int32_t secs, NSDate *now) {
                    : [kind isEqualToString:@"call"]   ? @"Call"
                    : @"Recorded";
 
-    NSDate *d0 = [cal startOfDayForDate:d];
-    NSDate *n0 = [cal startOfDayForDate:now];
-    NSInteger days = [cal components:NSCalendarUnitDay fromDate:d0 toDate:n0 options:0].day;
+    NSInteger days = [cal components:NSCalendarUnitDay fromDate:[cal startOfDayForDate:d] toDate:[cal startOfDayForDate:now] options:0].day;
     NSString *dayStr;
     if (days == 0) dayStr = @"today";
     else if (days == 1) dayStr = @"yesterday";
-    else if (days >= 2 && days <= 6) dayStr = [NSString stringWithFormat:@"on %@", [posix_fmt(@"EEEE") stringFromDate:d]];
+    else if (days >= 2 && days <= 6) dayStr = [NSString stringWithFormat:@"on %@", [posix_formatter(@"EEEE") stringFromDate:d]];
     else {
         BOOL sameYear = [cal component:NSCalendarUnitYear fromDate:d] == [cal component:NSCalendarUnitYear fromDate:now];
-        dayStr = [NSString stringWithFormat:@"on %@", [posix_fmt(sameYear ? @"MMM d" : @"MMM d, yyyy") stringFromDate:d]];
+        dayStr = [NSString stringWithFormat:@"on %@", [posix_formatter(sameYear ? @"MMM d" : @"MMM d, yyyy") stringFromDate:d]];
     }
 
-    NSString *timeStr = [posix_fmt(@"h:mm a") stringFromDate:d];
+    NSString *timeStr = [posix_formatter(@"h:mm a") stringFromDate:d];
     NSString *durStr = @"";
     if (secs >= 0 && secs < 60) {
         durStr = secs == 1 ? @", 1 second" : [NSString stringWithFormat:@", %d seconds", secs];
@@ -396,12 +382,10 @@ NSString *nb_format_heard(NSString *path, int32_t secs, NSDate *now) {
 }
 
 int64_t nb_heard(const uint8_t *path, size_t n, uint8_t *buf, size_t len) {
-    NSString *p = str(path, n);
-    int32_t secs = nb_sound_len(path, n);
-    return give(nb_format_heard(p, secs, NSDate.date), buf, len);
+    return nb_give(format_heard(nb_str(path, n), nb_sound_len(path, n), NSDate.date), buf, len);
 }
 
-NSString *nb_format_edited(int64_t at, NSDate *now) {
+static NSString *format_edited(int64_t at, NSDate *now) {
     if (at <= 0) return @"";
     NSDate *d = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)at];
     int64_t diff = (int64_t)now.timeIntervalSince1970 - at;
@@ -418,35 +402,74 @@ NSString *nb_format_edited(int64_t at, NSDate *now) {
     NSInteger days = [cal components:NSCalendarUnitDay fromDate:[cal startOfDayForDate:d] toDate:[cal startOfDayForDate:now] options:0].day;
     if (days == 1) return @"Edited yesterday";
     BOOL sameYear = [cal component:NSCalendarUnitYear fromDate:d] == [cal component:NSCalendarUnitYear fromDate:now];
-    return [NSString stringWithFormat:@"Edited on %@", [posix_fmt(sameYear ? @"MMM d" : @"MMM d, yyyy") stringFromDate:d]];
+    return [NSString stringWithFormat:@"Edited on %@", [posix_formatter(sameYear ? @"MMM d" : @"MMM d, yyyy") stringFromDate:d]];
 }
 
 int64_t nb_edited(int64_t at, uint8_t *buf, size_t len) {
-    return give(nb_format_edited(at, NSDate.date), buf, len);
+    return nb_give(format_edited(at, NSDate.date), buf, len);
 }
 
-int32_t nb_reduce(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+int64_t nb_stamp(uint32_t form, uint8_t *buf, size_t len) {
+    NSString *fmt = form == 2 ? @"MMM d" : form ? @"MMM d 'at' h.mm a" : @"yyyy-MM-dd-HHmmss";
+    return nb_give([posix_formatter(fmt) stringFromDate:NSDate.date], buf, len);
+}
+
+int64_t nb_folder(uint8_t *buf, size_t len) {
+    NSString *override = nb_env(NBEnvTestDir);
+    return nb_give(override ?: [NSHomeDirectory() stringByAppendingPathComponent:NBNotesSubpath], buf, len);
+}
+
+int32_t nb_trash(const uint8_t *path, size_t n) {
+    return [NSFileManager.defaultManager trashItemAtURL:[NSURL fileURLWithPath:nb_str(path, n)] resultingItemURL:nil error:nil] ? 0 : -1;
+}
+
+int32_t nb_reduce(void) {
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+}
 
 int32_t nb_kind_get(void) {
-    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) return g_test_kind;
-    NSInteger v = [NSUserDefaults.standardUserDefaults integerForKey:@"kind"];
-    return (v == 1 || v == 2 || v == 3) ? (int32_t)v : 2;
+    if (nb_is_testing()) return g_test_kind;
+    NSInteger v = [NSUserDefaults.standardUserDefaults integerForKey:NBPrefKind];
+    return (v == 1 || v == 2 || v == 3) ? (int32_t)v : NBDefaultRecordKind;
 }
 
 int32_t nb_kind_set(uint32_t kind) {
-    int32_t k = (kind == 1 || kind == 2 || kind == 3) ? (int32_t)kind : 2;
-    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) g_test_kind = k;
-    else [NSUserDefaults.standardUserDefaults setInteger:k forKey:@"kind"];
+    int32_t k = (kind == 1 || kind == 2 || kind == 3) ? (int32_t)kind : NBDefaultRecordKind;
+    if (nb_is_testing()) g_test_kind = k;
+    else [NSUserDefaults.standardUserDefaults setInteger:k forKey:NBPrefKind];
     if (g_tray && g_tray_state == 0 && k != g_tray_kind) {
         g_tray_kind = k;
-        g_tray.menu = nb_build_menu_tray(0);
+        g_tray.menu = build_menu_tray(0);
     }
+    return 0;
+}
+
+int64_t nb_pref_get(uint8_t *buf, size_t len) {
+    if (nb_is_testing()) return nb_give(nb_env(NBEnvTestWords) ?: @"", buf, len);
+    return nb_give([NSUserDefaults.standardUserDefaults stringForKey:NBPrefWords] ?: @"", buf, len);
+}
+
+int32_t nb_pref_set(const uint8_t *s, size_t n) {
+    if (!nb_is_testing()) [NSUserDefaults.standardUserDefaults setObject:nb_str(s, n) forKey:NBPrefWords];
+    return 0;
+}
+
+int64_t nb_source_get(const uint8_t *note, size_t n, uint8_t *buf, size_t len) {
+    if (nb_is_testing()) return nb_give(@"", buf, len);
+    return nb_give([NSUserDefaults.standardUserDefaults dictionaryForKey:NBPrefSources][nb_str(note, n)] ?: @"", buf, len);
+}
+
+int32_t nb_source_set(const uint8_t *note, size_t n, const uint8_t *s, size_t m) {
+    if (nb_is_testing()) return 0;
+    NSMutableDictionary *d = [[NSUserDefaults.standardUserDefaults dictionaryForKey:NBPrefSources] mutableCopy] ?: [NSMutableDictionary new];
+    d[nb_str(note, n)] = nb_str(s, m);
+    [NSUserDefaults.standardUserDefaults setObject:d forKey:NBPrefSources];
     return 0;
 }
 
 void nb_probe_menu(const char *title) {
     NSString *want = @(title);
-    for (NSMenu *m in @[nb_build_menu_more(1), g_tray.menu ?: [NSMenu new]]) {
+    for (NSMenu *m in @[ build_menu_more(1), g_tray.menu ?: [NSMenu new] ]) {
         [m update];
         if (!want.length) fprintf(stderr, "MENU %s\n", [[m.itemArray valueForKey:@"title"] componentsJoinedByString:@" | "].UTF8String);
         else for (NSMenuItem *i in m.itemArray) if ([i.title hasPrefix:want]) { [m performActionForItemAtIndex:[m indexOfItem:i]]; return; }

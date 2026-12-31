@@ -6,7 +6,7 @@
 #import <CoreAudio/CoreAudio.h>
 #include <math.h>
 #include <signal.h>
-#include "bridge.h"
+#include "events.h"
 #include "sound.h"
 #import "source.h"
 

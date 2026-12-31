@@ -4,7 +4,7 @@
 #import <Carbon/Carbon.h>
 #include <math.h>
 #include <signal.h>
-#include "bridge.h"
+#include "events.h"
 #include "dictate.h"
 #import "source.h"
 
