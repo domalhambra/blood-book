@@ -4,6 +4,7 @@
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
 #import <CoreAudio/CoreAudio.h>
+#include <math.h>
 #include <signal.h>
 #include "bridge.h"
 #include "sound.h"
@@ -66,6 +67,7 @@ static uint64_t g_blocks;
 static CFTimeInterval g_start;
 static _Atomic bool g_on, g_heard;
 static _Atomic int g_seconds;
+static _Atomic int32_t g_level;
 static AVAudioPlayer *g_player;
 static NSString *g_playing;
 
@@ -96,12 +98,17 @@ static void mix(void) {
         int16_t a[BLOCK] = {0}, b[BLOCK] = {0}, one[BLOCK], two[BLOCK * 2];
         if (g_mac) [g_mac give:a];
         if (g_mic) [g_mic give:b];
+        double sum = 0;
         for (int i = 0; i < BLOCK; i++) {
             one[i] = (int16_t)MAX(-32768, MIN(32767, a[i] + b[i]));
             two[2 * i] = a[i];
             two[2 * i + 1] = b[i];
             if (abs(one[i]) > 20) g_heard = true;
+            sum += (double)one[i] * (double)one[i];
         }
+        double rms = sqrt(sum / BLOCK) / 32768.0;
+        double db = rms > 1e-6 ? 20.0 * log10(rms) : -120.0;
+        g_level = (int32_t)MAX(0, MIN(100, (int)llround((db + 55.0) * 2.0)));
         bool both = g_mac && g_mic;
         AudioBufferList l = { .mNumberBuffers = 1, .mBuffers = { { both ? 2 : 1, both ? sizeof two : sizeof one, both ? (void *)two : (void *)one } } };
         if (g_file && ExtAudioFileWrite(g_file, BLOCK, &l)) { ExtAudioFileDispose(g_file); g_file = NULL; say(@"E The audio could not be saved. Is the disk full?"); }
@@ -299,7 +306,7 @@ int32_t nb_rec_start(uint32_t from, const uint8_t *path, size_t n) {
     g_pcm = [NSMutableData new]; g_pcm_from = 0;
     g_to_who = nil; g_who = nil; g_who_run++;
     if (from & 2) start_who(from == 3);
-    g_blocks = 0; g_seconds = 0; g_heard = false; g_start = CACurrentMediaTime(); g_on = true;
+    g_blocks = 0; g_seconds = 0; g_level = 0; g_heard = false; g_start = CACurrentMediaTime(); g_on = true;
     NSString *test = NSProcessInfo.processInfo.environment[@"NOTEBOOK_TEST_WAV"];
     if (test) {
         start_test(test, g_mac ?: g_mic);
@@ -326,6 +333,7 @@ int32_t nb_rec_stop(void) {
     dispatch_sync(g_q, ^{
         mix();
         g_on = false;
+        g_level = 0;
         dispatch_source_cancel(g_timer);
         if (g_file) { ExtAudioFileDispose(g_file); g_file = NULL; }
         [g_to_engine closeAndReturnError:nil];
@@ -339,7 +347,7 @@ int32_t nb_rec_stop(void) {
 
 int32_t nb_rec_seconds(void) { return g_seconds; }
 int32_t nb_rec_ms(void) { __block int32_t ms = 0; if (g_q) dispatch_sync(g_q, ^{ ms = (int32_t)(g_blocks * 100); }); return ms; }
-int32_t nb_rec_level(void) { return 0; }
+int32_t nb_rec_level(void) { return g_on ? g_level : 0; }
 int32_t nb_rec_heard(void) { return g_heard; }
 
 int32_t nb_play(const uint8_t *path, size_t n, float at) {
@@ -349,7 +357,7 @@ int32_t nb_play(const uint8_t *path, size_t n, float at) {
         g_playing = p;
     }
     if (!g_player) return -1;
-    g_player.currentTime = at; // the length of a stream file is only a guess, so do not trim to it
+    g_player.currentTime = at > 0 ? at : 0; // the length of a stream file is only a guess, so do not trim to it
     if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_TEST_WAV"]) g_player.volume = 0;
     return [g_player play] ? 0 : -1;
 }
