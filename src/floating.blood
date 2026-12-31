@@ -1,0 +1,210 @@
+/// Manages the floating box's screen placement, hover reveal, tear-off dragging, cursor, and menu bar icon.
+/// Drawing the capsule and box lives in `capsule.blood` and `dict_box.blood`.
+namespace bloodbook
+
+/// Updates the menu bar icon whenever its state changes.
+pub fn sync_tray(mut s: State) needs { Mac } {
+    let want: u32 = if !s.rec.active { 0 } else if s.box.wanted || s.box.out { 1 } else { 2 }
+    if want != s.tray_state {
+        s.tray_state = want
+        let _ = Mac.tray(want)
+    }
+}
+
+/// Persists the floating box's tear-off, pin, and position preferences.
+pub fn save_box_pref(s: State) needs { Mac } {
+    let _ = Mac.box_pref_set(
+        if s.box.out { 1 } else { 0 },
+        if s.box.words_pinned { 1 } else { 0 },
+        if s.box.has_pos { 1 } else { 0 },
+        s.box.x,
+        s.box.y,
+    )
+}
+
+/// Keeps the bottom page margin in sync with whether the capsule is docked in the window.
+pub fn sync_under(mut s: State) needs { Mac } {
+    let want = page_under(s.box.out)
+    if want != s.box.last_under {
+        s.box.last_under = want
+        let _ = Mac.under(want)
+    }
+}
+
+/// Current target width of the floating box for the non-dictating capsule state.
+pub fn current_box_w(s: State) -> f32 {
+    box_width(
+        s.rec.active,
+        s.rec.kind is .Speak,
+        !s.rec.active && s.rec.note.len() > 0,
+        s.play.playing || s.play.at >= 0,
+        s.play.audio.len() > 0,
+    )
+}
+
+/// Ensures the floating box has an on-screen anchor position.
+pub fn ensure_box_pos(mut s: State) needs { Mac } {
+    let bw = current_box_w(s)
+    if !s.box.has_pos || Mac.on_screen(s.box.x, s.box.y, bw, BOX_H_CLOSED) == 0 {
+        s.box.x = Mac.default_box_x(bw)
+        s.box.y = Mac.default_box_y()
+        s.box.has_pos = true
+    }
+}
+
+/// Advances the live-words hover reveal and height animation for the floating box.
+pub fn sync_box_words(mut s: State) needs { Mac } {
+    let now_ms = Mac.now_ms().to_u64()
+    if !s.rec.active {
+        s.box.words_hover_open = false
+    } else if !s.box.suppress_hover {
+        s.box.words_hover_open = words_step(
+            s.rec.active,
+            false,
+            s.box.hover,
+            s.box.words_hover_open,
+            s.box.hover_since_ms,
+            s.box.left_since_ms,
+            now_ms,
+        )
+    }
+    let want_open = s.rec.active && (s.box.words_pinned || s.box.words_hover_open)
+    let want_h = if want_open { BOX_H_OPEN } else { BOX_H_CLOSED }
+    if want_h != s.box.height_to {
+        s.box.height_from = s.box.height
+        s.box.height_to = want_h
+        s.box.height_start_ms = now_ms
+        if want_open {
+            let top = Mac.screen_top(s.box.x + 40.0, s.box.y + 24.0)
+            s.box.grow_down = box_grow_down(s.box.y, BOX_H_OPEN, top)
+        }
+    }
+    let elapsed = if now_ms >= s.box.height_start_ms { now_ms - s.box.height_start_ms } else { 0u64 }
+    s.box.height = anim_height(s.box.height_from, s.box.height_to, elapsed, BOX_GROW_MS, s.reduce)
+}
+
+/// Whether the floating box at `(x, y)` sits over the main window's lower landing zone.
+pub fn box_over_landing(s: State, x: f32, y: f32) -> bool needs { Mac } {
+    let bw = current_box_w(s)
+    let cy = if s.box.grow_down { y + s.box.height - BOX_H_CLOSED * 0.5 } else { y + BOX_H_CLOSED * 0.5 }
+    over_landing(x + bw * 0.5, cy, Mac.page_x(), Mac.page_y(), Mac.page_w(), Mac.page_h(), Mac.page_open() == 1)
+}
+
+/// Handles the capsule being torn out of the main window.
+pub fn on_box_torn(mut s: State) needs { Mac } {
+    s.box.out = true
+    s.box.dragging = true
+    s.box.has_pos = true
+    s.box.landing = false
+    sync_under(mut s)
+}
+
+/// Updates landing-zone highlight while the floating box is being dragged.
+pub fn on_box_carried(mut s: State) needs { Mac } {
+    s.box.dragging = true
+    s.box.landing = box_over_landing(s, Mac.box_x(), Mac.box_y())
+}
+
+/// Finishes a drag, docking the box back into the window if released over the landing zone.
+pub fn on_box_dropped(mut s: State) needs { Mac } {
+    s.box.dragging = false
+    s.box.x = Mac.box_x()
+    // Keep the anchor of the controls row, not of the expanding words panel above or below it.
+    s.box.y = Mac.box_y() + if s.box.grow_down { s.box.height - BOX_H_CLOSED } else { 0.0 }
+    if s.box.out && box_over_landing(s, Mac.box_x(), Mac.box_y()) { s.box.out = false }
+    s.box.landing = false
+    save_box_pref(s)
+    sync_under(mut s)
+}
+
+/// Docks the floating box back into the bottom of the main window.
+pub fn on_box_put_back(mut s: State) needs { Mac } {
+    s.box.out = false
+    s.box.landing = false
+    s.box.dragging = false
+    save_box_pref(s)
+    sync_under(mut s)
+}
+
+/// Hides the floating box, docking it first if it was torn out.
+pub fn on_hide_box(mut s: State) needs { Mac } {
+    if s.box.out {
+        s.box.out = false
+        s.box.landing = false
+        s.box.dragging = false
+        if s.box.away { s.box.wanted = false }
+        save_box_pref(s)
+        sync_under(mut s)
+    } else {
+        s.box.wanted = false
+    }
+}
+
+/// Toggles the floating box from the menu bar item.
+pub fn on_tray_box(mut s: State) needs { Mac } {
+    if s.box.out {
+        s.box.out = false
+        s.box.wanted = false
+        save_box_pref(s)
+        sync_under(mut s)
+    } else {
+        s.box.wanted = !s.box.wanted
+    }
+}
+
+/// Toggles whether live words stay pinned open in the floating box.
+pub fn on_toggle_pin_words(mut s: State) needs { Mac } {
+    s.box.words_pinned = !s.box.words_pinned
+    if !s.box.words_pinned {
+        s.box.words_hover_open = false
+        s.box.suppress_hover = true
+    }
+    save_box_pref(s)
+    sync_box_words(mut s)
+}
+
+/// Tracks pointer hover over the floating box and schedules open/close checks.
+pub fn on_box_hover(mut s: State, over: bool, mut cmds: ui.Cmds<Msg>) needs { Mac } {
+    let now_ms = Mac.now_ms().to_u64()
+    if over {
+        if !s.box.hover {
+            s.box.hover = true
+            s.box.hover_since_ms = now_ms
+            if s.rec.active && !s.box.words_pinned && !s.box.suppress_hover {
+                cmds.after(std.time.millis(BOX_WORDS_OPEN_MS.to_i64()), .BoxHoverCheck)
+            }
+        }
+    } else {
+        s.box.hover = false
+        s.box.suppress_hover = false
+        s.box.left_since_ms = now_ms
+        if s.box.cursor_hand { s.box.cursor_hand = false; let _ = Mac.cursor(0) }
+        if s.box.words_hover_open && !s.box.words_pinned {
+            cmds.after(std.time.millis(BOX_WORDS_CLOSE_MS.to_i64()), .BoxHoverCheck)
+        }
+    }
+    sync_box_words(mut s)
+}
+
+/// Switches the mouse cursor between arrow and open hand when hovering draggable surfaces.
+pub fn on_cursor_hand(mut s: State, on: bool) needs { Mac } {
+    if on != s.box.cursor_hand {
+        s.box.cursor_hand = on
+        let _ = Mac.cursor(if on { 1 } else { 0 })
+    }
+}
+
+/// Tells the bridge which regions of the capsule and floating box can start a tear-off drag.
+pub fn sync_grab(mut s: State) needs { Mac } {
+    let playing = !s.rec.active && s.rec.note.len() == 0 && (s.play.playing || s.play.at >= 0)
+    let (from, to) = scrub_span(playing, s.play.length > 0)
+    let dictating = !(s.dict.machine.stage is .Off)
+    if dictating { sync_dict_pos(mut s) }
+    let cap_w = if capsule_visible(s.box.out) {
+        capsule_width(s.rec.active, s.rec.kind is .Speak, !s.rec.active && s.rec.note.len() > 0, playing, s.play.audio.len() > 0)
+    } else {
+        0.0
+    }
+    let _ = Mac.grab(0, cap_w, from, to)
+    let _ = Mac.grab(1, if dictating { 0.0 } else { current_box_w(s) }, from, to)
+}

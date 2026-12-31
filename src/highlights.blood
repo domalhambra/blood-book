@@ -1,0 +1,79 @@
+/// Handles page text selection, live highlights, and copying or sending quotes to Notion.
+/// Quote formatting and highlight overlap math live in `quotes.blood`.
+namespace bloodbook
+
+priv const CATCH_WINDOW_MS: u64 = 12000u64
+
+/// Reads the current page selection and where its floating bar should appear.
+pub fn sync_sel(mut s: State) needs { Mac } {
+    s.sel.kind = Mac.sel()
+    let sx = Mac.sel_x()
+    let sy = Mac.sel_y()
+    if !is_look_test(s.selftest) || sx >= 0 {
+        s.sel.x = sx
+        s.sel.y = sy
+    }
+}
+
+/// Highlights a whole spoken phrase, from its first word still on the page to its last.
+pub fn light_phrase(o: Owed) needs { Mac } {
+    let raw: [u8; 1024] = [0; 1024]
+    let first: u64 = 0
+    let last: u64 = 0
+    for w in o.words {
+        if Mac.word_text(w.id, mut raw) == -1 { continue }
+        if first == 0 { first = w.id }
+        last = w.id
+    }
+    if first > 0 { let _ = Mac.word_light(first, last) }
+}
+
+/// Marks the last twelve seconds of the active recording as highlighted, in whole phrases.
+pub fn catch_now(mut s: State) needs { Mac, std.sys.Fs } {
+    if !s.rec.active { return }
+    let to = Mac.rec_ms().to_u64()
+    let c = Catch { from: if to > CATCH_WINDOW_MS { to - CATCH_WINDOW_MS } else { 0 }, to }
+    s.rec.catches.push(c)
+    for r in s.rec.recent {
+        if caught(c, r.span.at, r.span.to) { light_phrase(r) }
+    }
+    s.rec.caught_at = s.now
+    let _ = Mac.live_style()
+    let _ = keep_voice(mut s)
+}
+
+/// Toggles or sets highlight on the current page selection.
+pub fn set_light(mut s: State, on: bool) needs { Mac } {
+    let _ = Mac.light(if on { 1 } else { 0 })
+    sync_sel(mut s)
+}
+
+/// Reads a highlight by index, or `-1` for the current selection, from the bridge.
+priv fn parts_of(mut s: State, which: i32) -> str needs { Mac } {
+    let size = Mac.parts(which)
+    if size <= 0 { return "" }
+    let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+    if Mac.parts_get(mut raw) != size { return "" }
+    read_utf8_once(raw, mut s.utf8_warned, mut s.note)
+}
+
+/// Copies a quote to the clipboard, or opens the top box to ask which Inspiration source it belongs to.
+pub fn take_quote(mut s: State, send: bool, which: i32) needs { Mac, std.sys.Fs } {
+    let raw = parts_of(mut s, which)
+    if raw.len() == 0 { s.note = "Select some words first"; return }
+    if !send {
+        let _ = Mac.clip(quote_text(read_parts(raw), s.lib.open))
+        s.note = "Quote copied"
+        return
+    }
+    keep(mut s)
+    s.sel.quote = raw
+    let buf: [u8; 1024] = [0; 1024]
+    let n = Mac.source_get(s.lib.open, mut buf)
+    let was = if n > 0 { read_utf8_once(buf[0..n.to_u64()], mut s.utf8_warned, mut s.note) } else { "" }
+    s.lib.mode = .Send
+    let title = if was.len() > 0 { was } else { s.lib.open.clone() }
+    fill_box(mut s, title)
+    s.note = "Which source in Inspiration? Return sends this quote to Notion. Esc cancels."
+    s.to_box = true
+}

@@ -1,0 +1,398 @@
+/// Scripted self-tests driven by `try.sh` against made-up notes in `BLOODBOOK_DIR`.
+/// Production app behavior lives in the feature files; nothing here runs during normal use.
+namespace bloodbook
+
+/// Which scripted self-test is running, parsed from command-line arguments.
+@derive(Copy, Eq)
+pub enum SelfTest {
+    Off
+    Basic
+    Voice { call: bool }
+    Who { call: bool }
+    Marks
+    Look
+    Drag
+    Desk
+    Dictate
+    Names
+}
+
+/// Parses command-line arguments into the active self-test mode.
+pub fn parse_selftest(args: Vec<str>) -> SelfTest {
+    if args.len() == 0 { return .Off }
+    if args.len() == 1 { return .Basic }
+    let sub = args[1]
+    if sub == "dictate" { return .Dictate }
+    if sub == "marks" { return .Marks }
+    if sub == "names" { return .Names }
+    let call = args.len() > 2 && args[2] == "call"
+    if args.len() > 3 { return .Who { call } }
+    if sub == "look" { return .Look }
+    if sub == "drag" { return .Drag }
+    if sub == "desk" { return .Desk }
+    .Voice { call }
+}
+
+/// Whether the active self-test drives visual states directly instead of live polling.
+pub fn is_look_test(t: SelfTest) -> bool { t is .Look | .Drag | .Desk }
+
+/// Dispatches one tick of the active self-test.
+pub fn run_selftest(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    match s.selftest {
+        .Off => {}
+        .Basic => play_basic(mut s, mut cmds)
+        .Voice { call } => play_voice(mut s, call, mut cmds)
+        .Who { call } => play_who(mut s, call, mut cmds)
+        .Marks => play_marks(mut s, mut cmds)
+        .Look | .Drag | .Desk => play_look(mut s, mut cmds)
+        .Dictate => play_dictate(mut s, mut cmds)
+        .Names => play_names(mut s, mut cmds)
+    }
+}
+
+/// Prints a state snapshot line to the self-test harness.
+priv fn say(s: State, what: str) needs { Mac } {
+    let _ = Mac.probe("state", "$what | query=${s.lib.query} open=${s.lib.open} hits=${s.lib.hits.len()} | ${s.note}")
+}
+
+/// Opens the first note with the given exact title.
+priv fn open_named(mut s: State, title: str) needs { Mac } {
+    for i in 0u64..s.lib.notes.len() {
+        if s.lib.notes[i].name == title { turn_to(mut s, .Some(i)); break }
+    }
+}
+
+/// Dictation self-test: exercises hold/release, typed, undo, kept, esc, short press, today's note, and Ask.
+priv fn play_dictate(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    match s.ticks {
+        8 => { let _ = Mac.probe("dictate-into", "1 Mail"); let _ = Mac.probe("event", "key down") }
+        40 => {
+            let _ = Mac.probe("say", "HELD stage=${s.dict.machine.stage is .Held} settled=${s.dict.machine.settled_words()} | live=${s.dict.machine.live_words()}")
+            let _ = Mac.probe("photo-box", "SHOT dict_held")
+        }
+        49 => { let _ = Mac.probe("event", "key up") }
+        80 => {
+            let app = match s.dict.machine.stage { .Typed { app } => app.clone(), _ => "" }
+            let _ = Mac.probe("say", "TYPED stage=${s.dict.machine.stage is .Typed { .. }} app=$app")
+            let _ = Mac.probe("photo-box", "SHOT dict_typed")
+        }
+        88 => {
+            let _ = Mac.dict_untype()
+            s.dict.machine.dismiss()
+            let _ = Mac.probe("say", "UNDO off=${s.dict.machine.stage is .Off}")
+        }
+        92 => { let _ = Mac.probe("dictate-into", "-1 Preview"); let _ = Mac.probe("event", "key down") }
+        115 => { let _ = Mac.probe("event", "key up") }
+        147 => {
+            let _ = Mac.probe("say", "KEPT stage=${s.dict.machine.stage is .Kept}")
+            let _ = Mac.probe("photo-box", "SHOT dict_kept")
+        }
+        160 => { let _ = Mac.probe("event", "key down") }
+        166 => { let _ = Mac.probe("event", "key esc") }
+        168 => { let _ = Mac.probe("say", "ESC off=${s.dict.machine.stage is .Off}") }
+        170 => { let _ = Mac.probe("event", "key down") }
+        171 => { let _ = Mac.probe("event", "key up") }
+        173 => { let _ = Mac.probe("say", "SHORT off=${s.dict.machine.stage is .Off}") }
+        175 => {
+            let today = "Dictated ${stamp(2)}"
+            let body = ""
+            for n in s.lib.notes { if n.name == today { body = n.text.clone(); break } }
+            let flat = ""
+            for line in std.text.lines(body) {
+                if flat.len() > 0 { flat.push("⏎") }
+                flat.push(line)
+            }
+            let _ = Mac.probe("say", "TODAY name=$today body=$flat")
+        }
+        177 => {
+            let _ = Mac.probe("dictate-into", "-2 Mail")
+            deliver_dictated(mut s, "Can we see the barn before four?", Mac.now_ms().to_u64())
+        }
+        179 => {
+            let _ = Mac.probe("say", "ASK stage=${s.dict.machine.stage is .Ask}")
+            let _ = Mac.probe("photo-box", "SHOT dict_ask")
+        }
+        191 => { s.dict.machine.dismiss(); cmds.quit() }
+        _ => {}
+    }
+}
+
+/// Speaker self-test: listens to a test recording, highlights, and renames speakers.
+priv fn play_who(mut s: State, call: bool, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    match s.ticks {
+        8 => record(mut s, if call { .Call } else { .Listen })
+        150 | 249 | 350 | 450 | 559 => say(s, "at ${s.rec.seconds} s, voices known to ${s.rec.known / 1000} s, ${s.rec.live.past.len()} uncorrected, ${s.rec.owed.len()} unlabeled")
+        250 => { let _ = Mac.probe("name-everywhere", "Speaker 1>First Person") }
+        300 => { catch_now(mut s); say(s, "caught") }
+        560 => { let _ = Mac.rec_stop(); s.rec.active = false }
+        600 => say(s, "finished rec=${s.rec.note}")
+        601 => { let _ = Mac.probe("name-by-typing", "Speaker 2") }
+        610 => { let _ = Mac.probe("type", "Ann") }
+        625 => { let _ = Mac.probe("key", "return") }
+        635 => say(s, "named by typing")
+        636 => { let _ = Mac.probe("name-passage", "Ann>First Person") }
+        640 => say(s, "one passage changed")
+        641 => { let _ = Mac.probe("name-by-typing", "First Person") }
+        660 => cmds.quit()
+        _ => {}
+    }
+}
+
+/// Highlight and quote self-test against a note called Talk and a local Notion stand-in.
+priv fn play_marks(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    match s.ticks {
+        8 => open_named(mut s, "Talk")
+        9 => { let _ = Mac.probe("select-between", "keep the neg>shape comes") }
+        10 => { say(s, "sel=${Mac.sel()}"); mac_event(mut s, "light"); say(s, "one") }
+        11 => { let _ = Mac.probe("select-between", "from and you>first"); mac_event(mut s, "light"); say(s, "joined") }
+        12 => { let _ = Mac.probe("select-between", "does everything?>Not everything"); mac_event(mut s, "light"); say(s, "two people, ${Mac.light_count()} highlights") }
+        13 => { take_quote(mut s, false, 0); take_quote(mut s, false, 1); let _ = Mac.probe("copy-between", "Bring>first") }
+        14 => { let _ = Mac.lights_show() }
+        24 => { let _ = Mac.probe("unselect", "") }
+        25 => take_quote(mut s, true, 0)
+        27 => say(s, "asking: ${s.lib.field.value} | ${s.note}")
+        28 => { let _ = Mac.probe("type", "young men") }
+        32 => { let _ = Mac.probe("key", "return") }
+        38 => { say(s, "sent: ${s.note}"); take_quote(mut s, true, 1); s.lib.field.set("A New Source"); enter(mut s) }
+        43 => { say(s, "sent: ${s.note}"); take_quote(mut s, true, 1); s.lib.field.set("How To"); enter(mut s) }
+        48 => { say(s, "sent: ${s.note}"); let _ = Mac.probe("cursor-after", "neg close"); let _ = Mac.light(0); say(s, "cleared, ${Mac.light_count()} left") }
+        52 => cmds.quit()
+        _ => {}
+    }
+}
+
+/// First half of the visual self-test: window states for screenshots.
+priv fn play_look_shots(mut s: State) needs { Mac, std.sys.Fs } {
+    match s.ticks {
+        8 => { open_named(mut s, "Talk"); say(s, "SHOT ready") }
+        26 => { s.lib.hover = 2; say(s, "SHOT hover") }
+        44 => { s.lib.hover = 0 - 1; let _ = Mac.probe("select-between", "keep the neg>shape comes"); s.sel.kind = 1; s.sel.x = 250; s.sel.y = 435; say(s, "SHOT selected") }
+        62 => { s.sel.kind = 0; s.sel.x = 0 - 1; s.sel.y = 0 - 1; let _ = Mac.lights_show(); say(s, "SHOT highlights") }
+        80 => { let _ = Mac.probe("unselect", ""); step(mut s, true); say(s, "SHOT written") }
+        98 => {
+            s.lib.query = "the"
+            s.lib.field.set("the")
+            search(mut s)
+            turn_to(mut s, best(s.lib.notes, s.lib.hits, s.lib.query))
+            say(s, "SHOT search")
+        }
+        116 => {
+            s.lib.query = ""
+            s.lib.field.set("")
+            search(mut s)
+            let name = free_name(s.lib.notes, "Lens test ideas")
+            let ok = try { save(s.lib.dir, name, "")?; true } catch { std.sys.IoError { .. } => false }
+            if !ok { s.note = "Can't start a note in ${s.lib.dir}"; return }
+            s.lib.open = name.clone()
+            reload(mut s)
+            let _ = Mac.set_text("", 1)
+            put_head(mut s)
+            say(s, "SHOT empty")
+        }
+        134 => {
+            open_named(mut s, "Talk")
+            s.play.playing = true
+            s.play.at = 65
+            s.play.length = 840
+            say(s, "SHOT playing")
+        }
+        152 => { s.play.playing = false; s.play.at = 0 - 1; s.rec.active = true; s.rec.kind = .Listen; s.rec.seconds = 76; s.rec.level = 55; say(s, "SHOT listening") }
+        170 => { s.rec.kind = .Speak; s.rec.seconds = 12; s.rec.level = 45; say(s, "SHOT speaking") }
+        188 => { s.rec.active = false; s.play.playing = true; s.play.at = 65; s.play.length = 840; s.dark = false; let _ = Mac.theme(0); say(s, "SHOT playing_light") }
+        206 => { s.play.playing = false; s.play.at = 0 - 1; s.dark = true; let _ = Mac.theme(1) }
+        _ => {}
+    }
+}
+
+/// Tear-off dragging and floating box states for the visual and drag self-tests.
+priv fn play_look_drag(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
+    match s.ticks {
+        210 => { let _ = Mac.probe("mouse", "down 390,676") }
+        212 => { let _ = Mac.probe("mouse", "move 420,640") }
+        213 => { let _ = Mac.probe("mouse", "move 700,500") }
+        216 => { let _ = Mac.probe("mouse", "up 700,500") }
+        219 => {
+            let _ = Mac.probe("say", "OUT out=${s.box.out} listening=${s.rec.active} box=${Mac.box_x().to_i64()},${Mac.box_y().to_i64()} page=${Mac.page_x().to_i64()},${Mac.page_y().to_i64()}")
+            let _ = Mac.probe("photo-box", "SHOT out_idle")
+        }
+        232 => { let _ = Mac.probe("mouse-on-box", "down 100,24") }
+        234 => { let _ = Mac.probe("mouse-on-box", "move ${Mac.page_x() + 380.0 - Mac.box_x()},${48.0 - (Mac.page_y() + 60.0 - Mac.box_y())}") }
+        236 => { let _ = Mac.probe("say", "OVER landing=${s.box.landing} out=${s.box.out}") }
+        237 => { let _ = Mac.probe("mouse-on-box", "up 100,24") }
+        240 => { let _ = Mac.probe("say", "BACK out=${s.box.out}") }
+        242 => { let _ = Mac.probe("mouse", "down 280,676") }
+        243 => { let _ = Mac.probe("mouse", "up 280,676") }
+        245 => { let _ = Mac.probe("say", "CLICK playing=${s.play.playing} out=${s.box.out}"); stop_play(mut s) }
+        246 => { let _ = Mac.probe("mouse", "down 390,676") }
+        247 => { let _ = Mac.probe("mouse", "move 600,300") }
+        248 => { let _ = Mac.probe("mouse", "up 600,300") }
+        250 => {
+            s.rec.active = true
+            s.rec.kind = .Listen
+            s.rec.seconds = 76
+            s.rec.level = 55
+            s.box.words_pinned = false
+            s.box.settled_line = "It is the primary source, and the lamp only helps."
+            s.box.live_line = "Right, and if the lamp starts to"
+            sync_box_words(mut s)
+        }
+        258 => { let _ = Mac.probe("photo-box", "SHOT out_listening_closed") }
+        276 => { s.box.words_pinned = true; sync_box_words(mut s) }
+        304 => { let _ = Mac.probe("photo-box", "SHOT out_listening_pinned") }
+        322 => {
+            s.rec.active = false
+            s.box.words_pinned = false
+            s.box.dragging = true
+            s.box.landing = true
+            sync_box_words(mut s)
+        }
+        345 => { say(s, "SHOT landing") }
+        365 => { s.box.dragging = false; s.box.landing = false; s.box.out = false; cmds.quit() }
+        _ => {}
+    }
+}
+
+/// Scrub bar, menu items, hover reveal, and pin caret checks for the desk self-test.
+priv fn play_look_desk(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
+    match s.ticks {
+        420 => open_named(mut s, "Talk")
+        424 => { s.play.playing = false; s.play.at = 0; s.play.length = 840 }
+        426 => {
+            let _ = Mac.probe("mouse", "down 220,676")
+            let _ = Mac.probe("mouse", "move 300,676")
+            let _ = Mac.probe("mouse", "move 330,676")
+            let _ = Mac.probe("mouse", "up 330,676")
+        }
+        429 => { let _ = Mac.probe("say", "BAR at=${s.play.at} of ${s.play.length} out=${s.box.out}"); stop_play(mut s) }
+        431 => { let _ = Mac.probe("menu", "") }
+        432 => { let _ = Mac.probe("menu", "Rename") }
+        435 => { let _ = Mac.probe("say", "RENAME mode=${s.lib.mode is .Rename} box=${s.lib.field.value}"); let _ = Mac.probe("key", "escape") }
+        438 => { let _ = Mac.probe("menu", "Move to Trash") }
+        441 => { let _ = Mac.probe("say", "TRASH asks=${s.lib.mode is .Trash}"); let _ = Mac.probe("key", "escape") }
+        444 => { let _ = Mac.probe("menu", "Delete audio") }
+        447 => { let _ = Mac.probe("say", "AUDIO asks=${s.lib.mode is .Audio} still=${s.play.audio.len() > 0}"); let _ = Mac.probe("key", "escape") }
+        450 => { s.rec.active = true; s.rec.kind = .Listen; s.rec.seconds = 5; s.box.out = true; s.box.settled_line = "Words to see on hover."; ensure_box_pos(mut s) }
+        454 => { let _ = Mac.probe("say", "HOVER before=${s.box.height.to_i64()}"); let _ = Mac.probe("mouse-on-box", "over 200,24") }
+        490 => { let _ = Mac.probe("say", "HOVER open=${s.box.height.to_i64()}"); let _ = Mac.probe("mouse-on-box", "over -1,-1") }
+        530 => { let _ = Mac.probe("say", "HOVER left=${s.box.height.to_i64()}"); let _ = Mac.probe("menu", "") }
+        532 => { let _ = Mac.probe("mouse-on-box", "down 303,${s.box.height - 24.0}"); let _ = Mac.probe("mouse-on-box", "up 303,${s.box.height - 24.0}") }
+        570 => { let _ = Mac.probe("say", "CARET pinned=${s.box.words_pinned} open=${s.box.height.to_i64()}"); let _ = Mac.probe("mouse-on-box", "down 303,${s.box.height - 24.0}"); let _ = Mac.probe("mouse-on-box", "up 303,${s.box.height - 24.0}") }
+        610 => { let _ = Mac.probe("say", "CARET again pinned=${s.box.words_pinned} open=${s.box.height.to_i64()}"); s.rec.active = false; s.box.out = false; cmds.quit() }
+        _ => {}
+    }
+}
+
+/// Drives the look, drag, and desk visual self-tests.
+priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    if s.selftest is .Drag && s.ticks == 20 { s.ticks = 205 }
+    if s.selftest is .Desk && s.ticks == 20 { s.ticks = 418 }
+    if s.ticks <= 206 { play_look_shots(mut s) }
+    else if s.ticks <= 365 { play_look_drag(mut s, mut cmds) }
+    else { play_look_desk(mut s, mut cmds) }
+}
+
+/// Speaker naming self-test against a note called Talk.
+priv fn play_names(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
+    match s.ticks {
+        8 => open_named(mut s, "Talk")
+        10 => {
+            let _ = Mac.probe("copy-between", "window>everything")
+            let _ = Mac.probe("copy-between", "light>first")
+            let _ = Mac.probe("copy-between", "plain>line")
+        }
+        12 => { let _ = Mac.probe("name-by-typing", "Speaker 2") }
+        20 => { let _ = Mac.probe("type", "Ann") }
+        25 => { let _ = Mac.probe("key", "return") }
+        30 => say(s, "named by typing")
+        51 => { let _ = Mac.probe("name-passage", "Ann>Speaker 1") }
+        53 => say(s, "one passage changed")
+        54 => { let _ = Mac.probe("name-everywhere", "Speaker 1>Ann") }
+        56 => say(s, "merged")
+        60 => cmds.quit()
+        _ => {}
+    }
+}
+
+/// Voice recording self-test using `BLOODBOOK_TEST_WAV`.
+priv fn play_voice(mut s: State, call: bool, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    match s.ticks {
+        8 => record(mut s, if call { .Call } else { .Listen })
+        12 => {
+            if s.lib.list.len() == 0 && call {
+                for n in s.lib.notes {
+                    if n.name.starts_with(LIST) { mac_event(mut s, "words ${n.name}"); break }
+                }
+                say(s, "list is ${s.lib.list}")
+            }
+        }
+        60 => say(s, "six seconds in")
+        61 => { let _ = Mac.probe("replace-word", "fantasies>daydreams") }
+        90 => { say(s, "edited"); step(mut s, true); step(mut s, true) }
+        93 => say(s, "on another note")
+        130 => { let r = s.rec.note.clone(); open_named(mut s, r) }
+        132 => say(s, "back on the live note")
+        260 => { say(s, "before stop"); let _ = Mac.rec_stop(); s.rec.active = false }
+        285 => say(s, "finished, audio=${s.play.audio} rec=${s.rec.note}")
+        286 => { let _ = Mac.probe("click-time", "[0:0") }
+        300 => say(s, "clicked the mark: at=${Mac.play_at()} on=${Mac.play_on()} | ${s.note}")
+        301 => { let _ = Mac.play_pause() }
+        302 => { s.lib.mode = .Audio; s.to_box = true }
+        305 => { let _ = Mac.probe("key", "return") }
+        310 => say(s, "deleted the audio, audio=${s.play.audio}")
+        311 => open_named(mut s, "Attention as a budget")
+        312 => { let _ = Mac.focus(1); let _ = Mac.probe("cursor-after", "attention"); record(mut s, .Speak) }
+        380 => { let _ = Mac.rec_stop(); s.rec.active = false }
+        400 => say(s, "spoke in the middle, audio=${s.play.audio}")
+        404 => cmds.quit()
+        _ => {}
+    }
+}
+
+/// Basic notebook self-test: search, create, edit, rename, trash, and keyboard navigation.
+priv fn play_basic(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
+    match s.ticks {
+        8 => say(s, "start")
+        10 => { let _ = Mac.probe("type", "win") }
+        14 => say(s, "typed win")
+        15 => { let _ = Mac.probe("key", "return") }
+        18 => { let _ = Mac.probe("type", " Extra words.") }
+        26 => say(s, "edited the page")
+        27 => { let _ = Mac.probe("command", "l") }
+        30 => say(s, "back to the box")
+        31 => { let _ = Mac.probe("type", "x") }
+        32 => say(s, "typed over the old search")
+        33 => { let _ = Mac.probe("key", "escape") }
+        34 => { let _ = Mac.probe("key", "down") }
+        36 => { let _ = Mac.probe("key", "down") }
+        39 => say(s, "two downs")
+        40 => { let _ = Mac.probe("key", "escape") }
+        42 => { let _ = Mac.probe("type", "Brand new idea") }
+        47 => say(s, "no match")
+        48 => { let _ = Mac.probe("key", "return") }
+        51 => { let _ = Mac.probe("type", "first line") }
+        59 => say(s, "new note")
+        60 => { let _ = Mac.probe("command", "r") }
+        63 => { let _ = Mac.probe("type", " two") }
+        66 => { let _ = Mac.probe("key", "return") }
+        70 => say(s, "renamed")
+        71 => { let _ = Mac.probe("command", "\x7f") }
+        74 => say(s, "asked to trash")
+        75 => { let _ = Mac.probe("key", "escape") }
+        79 => say(s, "kept it")
+        80 => { let _ = Mac.probe("command", "\x7f") }
+        83 => { let _ = Mac.probe("key", "escape") }
+        87 => say(s, "asked again and kept it")
+        88 => { let _ = Mac.probe("type", "zz") }
+        91 => say(s, "typing again")
+        92 => { let _ = Mac.probe("key", "escape") }
+        94 => { let _ = Mac.probe("command", "j") }
+        96 => { let _ = Mac.probe("command", "j") }
+        98 => say(s, "two command-J from the box")
+        99 => { let _ = Mac.probe("command", "r") }
+        102 => { let _ = Mac.probe("type", " B") }
+        105 => { let _ = Mac.probe("key", "return") }
+        108 => say(s, "renamed from the box")
+        110 => cmds.quit()
+        _ => {}
+    }
+}

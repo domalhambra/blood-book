@@ -82,9 +82,9 @@ priv fn draw_dict_live(s: State, held: bool, l: Look, mut v: ui.View<Msg>) {
     let hint13 = v.style(ui.Style { blocks_input: false, color: .Some(l.mute), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     let card = dict_card_style(mut v, l, ui.Insets { left: 6.0, right: 6.0, top: 14.0, bottom: 6.0 })
     let bar_st = v.style(ui.Style { blocks_input: false, bg: .Some(l.mute), radius: 1.5 })
-    let bars = meter_bars(if held { s.dict_level } else { 0 }, s.ticks, 18, s.reduce || !held)
+    let bars = meter_bars(if held { s.dict.level } else { 0 }, s.ticks, 18, s.reduce || !held)
     v.col("dict_card", ui.Box { h: .Fill, gap: 0.0, justify: .Start, style: card }) { mut v =>
-        draw_words_block(s.dict.settled_words(), s.dict.live_words(), "Listening", 48.0, .Start, l, mut v)
+        draw_words_block(s.dict.machine.settled_words(), s.dict.machine.live_words(), "Listening", 48.0, .Start, l, mut v)
         let foot = v.style(ui.Style { blocks_input: false, pad: ui.Insets { left: 14.0, right: 16.0, top: 0.0, bottom: 0.0 } })
         v.row("foot", ui.Box { h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center, style: foot }) { mut v =>
             v.icon("mic", "mic", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: if held { l.red } else { l.mute } } })
@@ -114,7 +114,7 @@ pub fn draw_dict_box(s: State, mut v: ui.View<Msg>) {
     let text14 = v.style(ui.Style { blocks_input: false, color: .Some(l.ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
     let row_pad = ui.Insets { left: 18.0, right: 6.0, top: 6.0, bottom: 6.0 }
 
-    match s.dict.stage {
+    match s.dict.machine.stage {
         .Held => draw_dict_live(s, true, l, mut v)
         .Reading => draw_dict_live(s, false, l, mut v)
         .Typed { app } => {
@@ -151,8 +151,8 @@ pub fn draw_dict_box(s: State, mut v: ui.View<Msg>) {
         .Off => {}
     }
     v.on_input({ move e => match e.kind {
-        .Move => if !s.box_hover { .Send(Msg.BoxHover(true)) } else { .Pass }
-        .Leave => if s.box_hover { .Send(Msg.BoxHover(false)) } else { .Pass }
+        .Move => if !s.box.hover { .Send(Msg.BoxHover(true)) } else { .Pass }
+        .Leave => if s.box.hover { .Send(Msg.BoxHover(false)) } else { .Pass }
         _ => .Pass
     } })
 }

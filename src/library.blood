@@ -1,0 +1,404 @@
+/// Manages the notes folder, search box, open note, saving, renaming, trashing, word lists, and playback.
+/// Pure disk and search rules live in `notes.blood`; recording lives in `recording.blood`.
+namespace bloodbook
+
+/// Puts text in the top box, selected so that typing replaces it.
+pub fn fill_box(mut s: State, text: str) {
+    s.lib.field.set(text)
+    s.lib.field.select_all()
+}
+
+/// Index of the currently open note in `s.lib.notes`, if any.
+pub fn at_open(s: State) -> Option<u64> {
+    for i in 0u64..s.lib.notes.len() {
+        if s.lib.notes[i].name == s.lib.open { return .Some(i) }
+    }
+    .None
+}
+
+/// Row of the currently open note among the search hits, if visible in the hits list.
+pub fn row_open(s: State) -> Option<u64> {
+    let .Some(n) = at_open(s) else { return .None }
+    for i in 0u64..s.lib.hits.len() {
+        if s.lib.hits[i] == n { return .Some(i) }
+    }
+    .None
+}
+
+/// Reads the current formatted timestamp from the bridge.
+pub fn stamp(form: u32) -> str needs { Mac } {
+    let raw: [u8; 64] = [0; 64]
+    let n = Mac.stamp(form, mut raw)
+    if n <= 0 { return "now" }
+    decode_utf8(raw[0..n.to_u64()]) ?? "now"
+}
+
+/// Updates the heading shown at the top of the page editor.
+pub fn put_head(mut s: State) needs { Mac } {
+    let raw: [u8; 256] = [0; 256]
+    let n = if s.play.audio.len() > 0 {
+        Mac.heard("${s.lib.dir}/${s.play.audio}", mut raw)
+    } else if at_open(s) is .Some(i) {
+        Mac.edited(s.lib.notes[i].modified, mut raw)
+    } else {
+        0
+    }
+    let facts = if n > 0 { read_utf8_once(raw[0..n.to_u64()], mut s.utf8_warned, mut s.note) } else { "" }
+    let meta = if s.rec.note.len() > 0 && s.lib.open == s.rec.note {
+        match s.rec.kind {
+            .Speak => "Speaking now"
+            .Listen => "Listening now"
+            .Call => "Recording the call"
+        }
+    } else {
+        facts
+    }
+    let _ = Mac.head(s.lib.open, meta, "Write here, or press ${kind_name(s.rec.last_kind)}")
+}
+
+/// Discovers the open note's audio file and its length, stopping playback if the file changed.
+pub fn find_audio(mut s: State) needs { Mac } {
+    let was = s.play.audio.clone()
+    s.play.audio = if at_open(s) is .Some(n) && s.lib.open != s.rec.note {
+        audio_of(s.lib.notes[n].text) ?? ""
+    } else {
+        ""
+    }
+    s.play.length = if s.play.audio.len() > 0 { Mac.sound_len("${s.lib.dir}/${s.play.audio}") } else { 0 - 1 }
+    if s.play.audio != was {
+        let _ = Mac.play_stop()
+        s.play.playing = false
+        s.play.at = 0 - 1
+    }
+}
+
+/// Puts a note on the page, or clears the page when `.None`.
+pub fn turn_to(mut s: State, note: Option<u64>) needs { Mac } {
+    match note {
+        .Some(n) => {
+            if s.lib.notes[n].name != s.lib.open {
+                s.lib.open = s.lib.notes[n].name.clone()
+                if s.lib.open == s.rec.note {
+                    let _ = Mac.live_show()
+                } else {
+                    let _ = Mac.set_text(s.lib.notes[n].text, 1)
+                }
+            }
+        }
+        .None => {
+            s.lib.open = ""
+            let _ = Mac.set_text("", 0)
+        }
+    }
+    find_audio(mut s)
+    put_head(mut s)
+    if row_open(s) is .Some(r) {
+        if r < s.lib.first { s.lib.first = r }
+        if r >= s.lib.first + ROWS { s.lib.first = r + 1 - ROWS }
+    }
+}
+
+/// Re-runs the search query against loaded notes and updates page match highlights.
+pub fn search(mut s: State) needs { Mac } {
+    s.lib.hits = find(s.lib.notes, s.lib.query)
+    s.lib.first = 0
+    let _ = Mac.marks(s.lib.query)
+}
+
+/// Reads the notes folder again while keeping the open note selected.
+pub fn reload(mut s: State) needs { Mac, std.sys.Fs } {
+    let old = if at_open(s) is .Some(n) { s.lib.notes[n].text.clone() } else { "" }
+    s.lib.notes = try { load(s.lib.dir)? } catch {
+        std.sys.IoError { .. } => { s.note = "Can't read ${s.lib.dir}"; return }
+    }
+    let first = s.lib.first
+    search(mut s)
+    s.lib.first = first
+    if s.lib.open.len() > 0 {
+        match at_open(s) {
+            .Some(n) => {
+                if s.lib.notes[n].text != old && s.lib.open != s.rec.note {
+                    let _ = Mac.set_text(s.lib.notes[n].text, 1)
+                }
+            }
+            .None => turn_to(mut s, .None)
+        }
+    }
+}
+
+/// Writes the open page to disk when it has unsaved edits.
+pub fn keep(mut s: State) needs { Mac, std.sys.Fs } {
+    if !s.lib.dirty { return }
+    let .Some(n) = at_open(s) else { s.lib.dirty = false; return }
+    let size = Mac.text_len()
+    if size < 0 { return }
+    let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+    if Mac.get_text(mut raw) != size { return }
+    let .Some(text) = decode_utf8(raw) else { s.note = "This page could not be saved"; return }
+    let ok = try { save(s.lib.dir, s.lib.open, text)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok { s.note = "Can't save “${s.lib.open}”. It is still on the page."; return }
+    s.lib.dirty = false
+    s.note = ""
+    s.lib.notes[n].text = text.clone()
+    s.lib.notes[n].modified = s.now
+    s.lib.notes.sort_by(|a: Note, b: Note| -> std.Ordering { b.modified.cmp(a.modified) })
+    s.lib.hits = find(s.lib.notes, s.lib.query)
+    find_audio(mut s)
+    if s.lib.open == s.lib.list { use_list(mut s) }
+}
+
+/// Loads the active word list note and sends its terms to the corrector.
+pub fn use_list(mut s: State) needs { Mac } {
+    let found = false
+    for n in s.lib.notes {
+        if n.name == s.lib.list { s.lib.words = read_words(n.text); found = true }
+    }
+    if !found { s.lib.list = ""; s.lib.words = Words {} }
+    let _ = Mac.fix_words(s.lib.words.terms)
+}
+
+/// Selects a word list note by name and remembers it.
+pub fn pick_word_list(mut s: State, name: str) needs { Mac } {
+    s.lib.list = name.clone()
+    let _ = Mac.pref_set(s.lib.list)
+    use_list(mut s)
+}
+
+/// Opens the active word list note on the page.
+pub fn open_word_list(mut s: State) needs { Mac, std.sys.Fs } {
+    if s.lib.list.len() == 0 { return }
+    keep(mut s)
+    for i in 0u64..s.lib.notes.len() {
+        if s.lib.notes[i].name == s.lib.list { turn_to(mut s, .Some(i)); break }
+    }
+}
+
+/// Starts playing an audio file from `at` seconds.
+pub fn hear_from(mut s: State, at: f32, file: str) needs { Mac } {
+    if file == s.rec.sound && s.rec.note.len() > 0 { s.note = "You can play this after you stop"; return }
+    if Mac.play("${s.lib.dir}/$file", at) == 0 {
+        s.play.audio = file.clone()
+        s.play.length = Mac.sound_len("${s.lib.dir}/$file")
+        s.note = ""
+    } else {
+        s.note = "The audio for this is missing"
+    }
+}
+
+/// Toggles audio playback for the open note.
+pub fn toggle_play(mut s: State) needs { Mac } {
+    if s.play.audio.len() == 0 { return }
+    if s.play.at >= 0 {
+        let _ = Mac.play_pause()
+    } else {
+        let f = s.play.audio.clone()
+        hear_from(mut s, 0.0, f)
+    }
+    s.play.playing = Mac.play_on() == 1
+    s.play.at = Mac.play_at()
+}
+
+/// Stops audio playback and resets the player position.
+pub fn stop_play(mut s: State) needs { Mac } {
+    let _ = Mac.play_stop()
+    s.play.playing = false
+    s.play.at = 0 - 1
+}
+
+/// Seeks playback to a fraction `ratio` in 0..1 of the audio length.
+pub fn seek_play(mut s: State, ratio: f32) needs { Mac } {
+    if s.play.audio.len() == 0 || s.play.length <= 0 { return }
+    let sec = ui.clamp01(ratio) * s.play.length.to_f32()
+    let f = s.play.audio.clone()
+    hear_from(mut s, sec, f)
+    s.play.at = sec.to_i32()
+    s.play.playing = Mac.play_on() == 1
+}
+
+/// Handles edits to the top search/rename/send field.
+pub fn on_box_change(mut s: State, move change: ui.FieldChange) needs { Mac, std.sys.Fs } {
+    let _ = s.lib.field.apply_change(change)
+    let q = s.lib.field.value.clone()
+    if s.lib.mode is .Rename { s.note = "" }
+    if s.lib.mode is .Find && q != s.lib.query {
+        keep(mut s)
+        s.lib.query = move q
+        s.note = ""
+        s.lib.hover = 0 - 1
+        search(mut s)
+        let pick = best(s.lib.notes, s.lib.hits, s.lib.query)
+        turn_to(mut s, pick)
+    }
+}
+
+/// Confirms the top box's current mode when Return is pressed.
+pub fn enter(mut s: State) needs { Mac, std.sys.Fs } {
+    match s.lib.mode {
+        .Find => enter_find(mut s)
+        .Rename => enter_rename(mut s)
+        .Send => enter_send(mut s)
+        .Audio => enter_delete_audio(mut s)
+        .Trash => enter_trash(mut s)
+    }
+}
+
+priv fn enter_find(mut s: State) needs { Mac, std.sys.Fs } {
+    if s.lib.open.len() == 0 {
+        if clean_name(s.lib.query) == "Untitled" && s.lib.query.len() == 0 { return }
+        let name = free_name(s.lib.notes, s.lib.query)
+        let ok = try { save(s.lib.dir, name, "")?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { s.note = "Can't start a note in ${s.lib.dir}"; return }
+        s.lib.open = name.clone()
+        reload(mut s)
+        let _ = Mac.set_text("", 1)
+        put_head(mut s)
+    }
+    let _ = Mac.focus(1)
+}
+
+priv fn enter_rename(mut s: State) needs { Mac, std.sys.Fs } {
+    let to = clean_name(s.lib.field.value)
+    if to != s.lib.open {
+        let ok = try { rename_note(s.lib.dir, s.lib.open, to)?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { s.note = "There is already a note called “$to”"; return }
+        if s.rec.note == s.lib.open { s.rec.note = to.clone() }
+        s.lib.open = to.clone()
+        reload(mut s)
+        put_head(mut s)
+    }
+    s.lib.mode = .Find
+    let q = s.lib.query.clone()
+    fill_box(mut s, q)
+    s.note = ""
+    let _ = Mac.focus(1)
+}
+
+priv fn enter_send(mut s: State) needs { Mac } {
+    let title = s.lib.field.value.trim().clone()
+    if title.len() == 0 { s.note = "Type the source's title first"; return }
+    s.lib.mode = .Find
+    let q = s.lib.query.clone()
+    fill_box(mut s, q)
+    let _ = Mac.source_set(s.lib.open, title)
+    s.note = if Mac.send(s.sel.quote, title, s.lib.open) == 0 { "Sending to Inspiration" } else { "There was nothing to send" }
+    s.sel.quote = ""
+    let _ = Mac.focus(1)
+}
+
+priv fn enter_delete_audio(mut s: State) needs { Mac, std.sys.Fs } {
+    stop_play(mut s)
+    if Mac.trash("${s.lib.dir}/${s.play.audio}") == 0 {
+        let _ = Mac.audio_gone(s.play.audio)
+        s.lib.dirty = true
+        keep(mut s)
+        put_head(mut s)
+        s.note = "The audio is in the Trash. The text is still here."
+    } else {
+        s.note = "Can't move the audio to the Trash"
+    }
+    s.lib.mode = .Find
+    let _ = Mac.focus(1)
+}
+
+priv fn enter_trash(mut s: State) needs { Mac, std.sys.Fs } {
+    let row = row_open(s) ?? 0
+    if Mac.trash("${s.lib.dir}/${s.lib.open}.md") == 0 {
+        s.note = "“${s.lib.open}” is in the Trash"
+        s.lib.dirty = false
+        s.lib.open = ""
+        reload(mut s)
+        let next = if s.lib.hits.len() == 0 {
+            Option<u64>.None
+        } else {
+            Option<u64>.Some(s.lib.hits[if row < s.lib.hits.len() { row } else { s.lib.hits.len() - 1 }])
+        }
+        turn_to(mut s, next)
+    } else {
+        s.note = "Can't move “${s.lib.open}” to the Trash"
+    }
+    s.lib.mode = .Find
+    s.to_box = true
+}
+
+/// Handles Escape: stops playback if playing, otherwise cancels the current box mode or clears the search.
+pub fn escape(mut s: State) needs { Mac, std.sys.Fs } {
+    s.note = ""
+    if !s.rec.active && (s.play.playing || s.play.at >= 0) {
+        stop_play(mut s)
+        return
+    }
+    if s.lib.mode is .Find {
+        keep(mut s)
+        s.lib.query = ""
+        search(mut s)
+        turn_to(mut s, .None)
+    }
+    s.lib.mode = .Find
+    let q = s.lib.query.clone()
+    fill_box(mut s, q)
+    s.to_box = true
+}
+
+/// Moves selection up or down by one note in the search results.
+pub fn step(mut s: State, down: bool) needs { Mac, std.sys.Fs } {
+    if s.lib.hits.len() == 0 { return }
+    keep(mut s)
+    let to: u64 = match row_open(s) {
+        .Some(r) => if down { if r + 1 < s.lib.hits.len() { r + 1 } else { r } } else if r > 0 { r - 1 } else { 0 }
+        .None => 0
+    }
+    let n = s.lib.hits[to]
+    turn_to(mut s, .Some(n))
+}
+
+/// Scrolls the visible slice of matching notes by trackpad/wheel delta.
+pub fn scroll_list(mut s: State, dy: f32) {
+    s.lib.slide += dy
+    while s.lib.slide >= ROW {
+        s.lib.slide -= ROW
+        if s.lib.first + ROWS < s.lib.hits.len() { s.lib.first += 1 }
+    }
+    while s.lib.slide <= 0.0 - ROW {
+        s.lib.slide += ROW
+        if s.lib.first > 0 { s.lib.first -= 1 }
+    }
+}
+
+/// Switches the top box into Find mode and focuses it.
+pub fn start_find(mut s: State) needs { Mac, std.sys.Fs } {
+    keep(mut s)
+    s.lib.mode = .Find
+    let q = s.lib.query.clone()
+    fill_box(mut s, q)
+    s.to_box = true
+}
+
+/// Switches the top box into Rename mode for the open note.
+pub fn start_rename(mut s: State) needs { Mac, std.sys.Fs } {
+    if s.lib.open.len() == 0 { return }
+    keep(mut s)
+    s.lib.mode = .Rename
+    let name = s.lib.open.clone()
+    fill_box(mut s, name)
+    s.to_box = true
+}
+
+/// Asks to move the open note to the Trash, unless it is currently recording.
+pub fn start_trash(mut s: State) needs { Mac, std.sys.Fs } {
+    if s.lib.open.len() == 0 { return }
+    if s.lib.open == s.rec.note {
+        s.note = "Stop recording before you delete this note"
+        return
+    }
+    keep(mut s)
+    s.lib.mode = .Trash
+    s.to_box = true
+}
+
+/// Asks to delete the open note's audio file while keeping its text.
+pub fn start_drop_audio(mut s: State) needs { Mac, std.sys.Fs } {
+    if s.play.audio.len() == 0 { return }
+    keep(mut s)
+    s.lib.mode = .Audio
+    s.to_box = true
+}

@@ -1,0 +1,136 @@
+/// Draws the main BloodBook window: status strip, search/mode bar, note list, and keyboard bindings.
+/// Capsule and floating box drawing live in `capsule.blood` and `dict_box.blood`.
+namespace bloodbook
+
+/// Draws the top search, rename, send, or confirmation input bar.
+priv fn draw_search_bar(s: State, l: Look, mut v: ui.View<Msg>) {
+    let top = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 10.0 } })
+    v.row("top", ui.Box { h: .Fixed { pt: BOX }, align: .Center, style: top }) { mut v =>
+        let search_bg = v.style(ui.Style { bg: .Some(l.hov), radius: 8.0, pad: ui.Insets.xy(12.0, 0.0) })
+        v.row("search", ui.Box { h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: search_bg }) { mut v =>
+            v.icon("glass", "magnifyingglass", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, tint: .Color { color: l.mute } })
+            let has_val = match s.lib.mode { .Audio | .Trash => false, _ => s.lib.field.value.len() > 0 }
+            let look = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                color: .Some(if has_val { l.ink } else { l.mute })
+                caret_ink: .Some(l.ink)
+                font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+                pad: ui.Insets.xy(0.0, 7.0)
+            })
+            let spec = ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: look }
+            match s.lib.mode {
+                .Find => v.text_field("box", "Find or start a note", s.lib.field, spec, { move c => Msg.Box(move c) })
+                .Rename => v.text_field("box", "New name", s.lib.field, spec, { move c => Msg.Box(move c) })
+                .Send => v.text_field("box", "Title of the podcast, book or article", s.lib.field, spec, { move c => Msg.Box(move c) })
+                .Audio => v.field("box", "Return deletes the audio and keeps the text. Esc keeps both.", "", spec, { move q => Msg.Query(move q) })
+                .Trash => v.field("box", "Return moves “${s.lib.open}” to the Trash. Esc keeps it.", "", spec, { move q => Msg.Query(move q) })
+            }
+            if s.lib.mode is .Find {
+                let cnt = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+                v.text("count", count_label(s.lib.notes.len(), s.lib.hits.len(), s.lib.query.trim().len() > 0), cnt)
+            }
+        }
+    }
+}
+
+/// Draws the scrollable list of matching notes with animated selection and hover bars.
+priv fn draw_note_list(s: State, l: Look, mut v: ui.View<Msg>) {
+    let list_pad = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), clip_children: true })
+    let vis_end = if s.lib.first + ROWS < s.lib.hits.len() { s.lib.first + ROWS } else { s.lib.hits.len() }
+    let vis_count = if vis_end > s.lib.first { vis_end - s.lib.first } else { 0u64 }
+    v.stack("lists", ui.Box { h: .Fixed { pt: ROW * ROWS.to_f32() }, style: list_pad }) { mut v =>
+        let open_vis: i64 = match row_open(s) {
+            .Some(at) => if at >= s.lib.first && at < vis_end { (at - s.lib.first).to_i64() } else { 0 - 1 }
+            .None => 0 - 1
+        }
+        if open_vis >= 0 {
+            let y = v.spring("pick", open_vis.to_f32() * ROW, SLIDE)
+            v.col("under_sel", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: y, bottom: 0.0 } }) { mut v =>
+                v.rect("glide", ui.Box { h: .Fixed { pt: ROW }, style: v.style(ui.Style { bg: .Some(l.on), radius: 6.0 }) })
+            }
+        }
+        let hov_show = s.lib.hover >= 0 && s.lib.hover.to_u64() < vis_count && s.lib.hover != open_vis
+        let hov_y = v.spring("hov_y", if s.lib.hover >= 0 { s.lib.hover.to_f32() * ROW } else { 0.0 }, FAST)
+        let hov_a = v.spring("hov_a", if hov_show { 1.0 } else { 0.0 }, FAST)
+        if hov_a > 0.01 {
+            v.col("under_hov", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: hov_y, bottom: 0.0 } }) { mut v =>
+                v.rect("hov_bar", ui.Box { h: .Fixed { pt: ROW }, style: v.style(ui.Style { bg: .Some(l.hov), radius: 6.0, opacity: hov_a }) })
+            }
+        }
+        v.col("list", ui.Box { h: .Fill }) { mut v =>
+            let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(12.0, 0.0), clip_children: true })
+            let name_st = v.style(ui.Style { color: .Some(l.ink), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+            let some_st = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.sized(13.0, ui.FACE_REGULAR), clip_children: true })
+            let age_st = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+            for i in s.lib.first..vis_end {
+                let n = s.lib.hits[i]
+                v.row_ix(i, ui.Box { h: .Fixed { pt: ROW }, gap: 10.0, align: .Center, style: row_st }) { mut v =>
+                    v.on_click(.Open(n))
+                    v.text_box("name", preview(s.lib.notes[n].name, 48), .Hug, .Fixed { pt: 18.0 }, name_st)
+                    v.text_box("some", row_preview(s.lib.notes[n].text, 120), .Fill, .Fixed { pt: 18.0 }, some_st)
+                    v.text_box("age", when(s.lib.notes[n].modified, s.now), .Fixed { pt: 36.0 }, .Fixed { pt: 18.0 }, age_st)
+                }
+            }
+            if s.lib.hits.len() == 0 {
+                let none = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(12.0, 4.0) })
+                let msg = if s.lib.query.len() > 0 { "Press Return to start “${s.lib.query}”" } else { "No notes yet. Type a title and press Return." }
+                v.text("none", msg, none)
+            }
+        }
+        if s.lib.first + ROWS < s.lib.hits.len() {
+            v.col("fade", ui.Box { h: .Fill, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+                v.rect("shade", ui.Box { h: .Fixed { pt: 34.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false, gradient: .Some(ui.Gradient { from: l.page.with_alpha(0.0), to: l.page, vertical: true }) }) })
+            }
+        }
+    }
+    v.on_input({ move e => match e.kind {
+        .Wheel { dy, .. } => .Send(Msg.Wheel(dy))
+        .Move => {
+            let r = (e.y / ROW).to_i64()
+            let want = if r >= 0 && r.to_u64() < vis_count { r } else { 0 - 1 }
+            if want != s.lib.hover { .Send(Msg.Hover(want)) } else { .Pass }
+        }
+        .Leave => if s.lib.hover != (0 - 1) { .Send(Msg.Hover(0 - 1)) } else { .Pass }
+        _ => .Pass
+    } })
+}
+
+/// Registers keyboard shortcuts active when the search box or window has focus.
+priv fn bind_window_keys(s: State, mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, .Enter)
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Up, ui.Mods {}, .Up)
+    v.key(.Down, ui.Mods {}, .Down)
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'j' }, cmd, .Down)
+    v.key(.Char { ch: 'k' }, cmd, .Up)
+    if s.lib.open.len() > 0 {
+        v.key(.Char { ch: 'r' }, cmd, .Rename)
+        v.key(.Backspace, cmd, .Trash)
+    }
+}
+
+/// Draws either the floating box or the main notebook window.
+pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
+    if w is .Box { draw_box(s, mut v); return }
+    let l = Look.of(s.dark)
+    let root = v.style(ui.Style { bg: .Some(l.page) })
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("base", ui.Box { h: .Fill }) { mut v =>
+            let strip = v.style(ui.Style {
+                color: .Some(l.mute)
+                font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+                pad: ui.Insets { left: 80.0, right: 80.0, top: 10.0, bottom: 0.0 }
+            })
+            v.text_box("strip", s.note, .Fill, .Fixed { pt: STRIP }, strip)
+            draw_search_bar(s, l, mut v)
+            draw_note_list(s, l, mut v)
+            v.spacer("list_gap", .Fill, .Fixed { pt: LIST_GAP })
+            let rule = v.style(ui.Style { bg: .Some(l.line) })
+            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+        }
+        draw_selection_bar(s, l, mut v)
+        draw_capsule(s, l, mut v)
+        bind_window_keys(s, mut v)
+    }
+}

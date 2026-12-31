@@ -1,0 +1,228 @@
+/// Runs the macOS bridge effects for dictation: key events, typing into the front app, and saving to today's note.
+/// The pure dictation state machine and text tidying live in `dictate.blood`.
+namespace bloodbook
+
+/// Computes the separator and trimmed text to append to an existing note body.
+pub fn append_suffix(existing: str, add: str) -> str {
+    let clean = add.trim()
+    if clean.len() == 0 { return "" }
+    if existing.trim().len() == 0 { return clean.clone() }
+    if existing.ends_with("\n\n") { clean.clone() }
+    else if existing.ends_with("\n") { "\n$clean" }
+    else { "\n\n$clean" }
+}
+
+/// Writes dictated text to `dir/name.md`, returning `false` if disk storage fails.
+pub fn save_dictated_file(dir: str, name: str, existing: str, text: str) -> bool needs { std.sys.Fs } {
+    let full = join_note(existing, text)
+    try { save(dir, name, full)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Moves dictation into `Trouble` with a plain message when today's note cannot be saved.
+pub fn fail_dictated_save(mut d: Dict, copied: bool, now_ms: u64) {
+    let msg = if copied {
+        "Couldn’t save to today’s note. Your words are on the clipboard."
+    } else {
+        "Couldn’t save to today’s note."
+    }
+    d.set_trouble(msg, now_ms)
+}
+
+/// Saves dictated words to today's `Dictated <day>` note, returning `false` if writing failed.
+pub fn save_dictated(mut s: State, text: str) -> bool needs { Mac, std.sys.Fs } {
+    let clean = text.trim()
+    if clean.len() == 0 { return true }
+    let name = "Dictated ${stamp(2)}"
+    s.dict.note = name.clone()
+    if s.rec.note == name {
+        let size = Mac.live_len()
+        let cur = if size > 0 {
+            let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+            if Mac.live_get(mut raw) == size { read_utf8_once(raw, mut s.utf8_warned, mut s.note) } else { "" }
+        } else { "" }
+        let suffix = append_suffix(cur, clean)
+        if suffix.len() > 0 {
+            let _ = Mac.live_add(suffix)
+            return keep_voice(mut s)
+        }
+        return true
+    }
+    if s.lib.open == name {
+        let size = Mac.text_len()
+        let cur = if size > 0 {
+            let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+            if Mac.get_text(mut raw) == size { read_utf8_once(raw, mut s.utf8_warned, mut s.note) } else { "" }
+        } else { "" }
+        let suffix = append_suffix(cur, clean)
+        if suffix.len() > 0 {
+            let _ = Mac.page_append(suffix)
+            s.lib.dirty = true
+            keep(mut s)
+            return !s.lib.dirty
+        }
+        return true
+    }
+    let old = ""
+    for n in s.lib.notes { if n.name == name { old = n.text.clone(); break } }
+    if !save_dictated_file(s.lib.dir, name, old, clean) { return false }
+    reload(mut s)
+    true
+}
+
+/// Saves dictated words or reports failure in the dictation capsule so the words are not lost.
+priv fn keep_dictated_or_trouble(mut s: State, text: str, now_ms: u64) -> bool needs { Mac, std.sys.Fs } {
+    if save_dictated(mut s, text) { return true }
+    fail_dictated_save(mut s.dict.machine, false, now_ms)
+    false
+}
+
+/// Formats and delivers finished dictation: types at the cursor or saves into today's note.
+pub fn deliver_dictated(mut s: State, text: str, now_ms: u64) needs { Mac, std.sys.Fs } {
+    let out = s.lib.words.fix(text)
+    if Mac.dict_pref(1) == 1 { out = tidy(out) }
+    out = out.trim().clone()
+    if out.len() == 0 { return }
+    let raw: [u8; 256] = [0; 256]
+    let kind = Mac.target(mut raw)
+    let len: u64 = 0
+    while len < 256 && raw[len] != 0u8 { len += 1 }
+    let app = if len > 0 { read_utf8_once(raw[0..len], mut s.utf8_warned, mut s.note) } else { "" }
+    if kind >= 0 {
+        s.dict.pending = out.clone()
+        s.dict.app = app
+        let to_type = if Mac.target_joins() == 1 { " $out" } else { out }
+        if Mac.dict_type(to_type) != 0 {
+            let pending = s.dict.pending.clone()
+            s.dict.pending = ""
+            if keep_dictated_or_trouble(mut s, pending, now_ms) { s.dict.machine.set_kept(now_ms) }
+        }
+    } else if kind == -1 {
+        if keep_dictated_or_trouble(mut s, out, now_ms) { s.dict.machine.set_kept(now_ms) }
+    } else {
+        if keep_dictated_or_trouble(mut s, out, now_ms) { s.dict.machine.set_ask(now_ms) }
+    }
+}
+
+/// Executes the side-effecting actions returned by the pure `Dict` state machine.
+pub fn run_dict_acts(mut s: State, move acts: Vec<DictAct>, now_ms: u64) needs { Mac, std.sys.Fs } {
+    for act in move acts {
+        match move act {
+            .Start => {
+                let _ = Mac.dict_words(s.lib.words.terms)
+                let got = Mac.dict_start()
+                if got != 0 {
+                    let msg = if got == -2 { "The speech engine or its model is missing." } else { "Dictation is already running." }
+                    s.dict.machine.set_trouble(msg, now_ms)
+                }
+            }
+            .Stop => { let _ = Mac.dict_stop() }
+            .Cancel => { let _ = Mac.dict_cancel(); s.dict.level = 0 }
+            .Fix { from, to } => {
+                if Mac.dict_fix(from, to) == -1 {
+                    let more = s.dict.machine.no_exact(now_ms)
+                    run_dict_acts(mut s, move more, now_ms)
+                }
+            }
+            .Deliver { text } => deliver_dictated(mut s, text, now_ms)
+        }
+    }
+}
+
+/// Handles the dictation hold key going down.
+pub fn on_dict_key_down(mut s: State) needs { Mac, std.sys.Fs } {
+    s.box.hover = false
+    let now_ms = Mac.now_ms().to_u64()
+    let acts = s.dict.machine.down(now_ms)
+    run_dict_acts(mut s, move acts, now_ms)
+}
+
+/// Handles the dictation hold key being released.
+pub fn on_dict_key_up(mut s: State) needs { Mac, std.sys.Fs } {
+    let now_ms = Mac.now_ms().to_u64()
+    let ms = Mac.dict_ms()
+    let acts = s.dict.machine.up(now_ms, if ms > 0 { ms.to_u64() } else { 0u64 })
+    run_dict_acts(mut s, move acts, now_ms)
+}
+
+/// Cancels an active dictation when Esc is pressed.
+pub fn on_dict_key_esc(mut s: State) needs { Mac, std.sys.Fs } {
+    let now_ms = Mac.now_ms().to_u64()
+    let acts = s.dict.machine.cancel(now_ms)
+    run_dict_acts(mut s, move acts, now_ms)
+}
+
+/// Feeds a quick or accurate speech line into dictation.
+pub fn on_dict_heard(mut s: State, line: str) needs { Mac, std.sys.Fs } {
+    let now_ms = Mac.now_ms().to_u64()
+    let acts = s.dict.machine.hear(line, now_ms)
+    run_dict_acts(mut s, move acts, now_ms)
+}
+
+/// Handles the quick dictation engine finishing.
+pub fn on_dict_quick_end(mut s: State) needs { Mac, std.sys.Fs } {
+    let now_ms = Mac.now_ms().to_u64()
+    let acts = s.dict.machine.quick_end(now_ms)
+    run_dict_acts(mut s, move acts, now_ms)
+}
+
+/// Handles the accurate dictation model stopping.
+pub fn on_dict_no_exact(mut s: State) needs { Mac, std.sys.Fs } {
+    let now_ms = Mac.now_ms().to_u64()
+    let acts = s.dict.machine.no_exact(now_ms)
+    run_dict_acts(mut s, move acts, now_ms)
+}
+
+/// Shows a dictation error message in the floating panel.
+pub fn on_dict_error(mut s: State, msg: str) needs { Mac } {
+    s.dict.machine.set_trouble(msg, Mac.now_ms().to_u64())
+}
+
+/// Handles confirmation that dictated words were typed into the front app.
+pub fn on_dict_typed(mut s: State) needs { Mac, std.sys.Fs } {
+    let now_ms = Mac.now_ms().to_u64()
+    let app = s.dict.app.clone()
+    s.dict.machine.set_typed(app, now_ms)
+    let pending = s.dict.pending.clone()
+    s.dict.pending = ""
+    if Mac.dict_pref(2) == 1 && pending.len() > 0 {
+        let _ = keep_dictated_or_trouble(mut s, pending, now_ms)
+    }
+}
+
+/// Falls back to today's note when typing into the front app fails.
+pub fn on_dict_type_failed(mut s: State) needs { Mac, std.sys.Fs } {
+    let now_ms = Mac.now_ms().to_u64()
+    let pending = s.dict.pending.clone()
+    s.dict.pending = ""
+    if pending.len() == 0 { s.dict.machine.set_kept(now_ms); return }
+    if keep_dictated_or_trouble(mut s, pending, now_ms) { s.dict.machine.set_kept(now_ms) }
+}
+
+/// Opens today's dictated note in the main window and brings BloodBook to front.
+pub fn on_dict_open(mut s: State) needs { Mac, std.sys.Fs } {
+    let want = if s.dict.note.len() > 0 { s.dict.note.clone() } else { "Dictated ${stamp(2)}" }
+    keep(mut s)
+    s.lib.mode = .Find
+    for i in 0u64..s.lib.notes.len() {
+        if s.lib.notes[i].name == want { turn_to(mut s, .Some(i)); break }
+    }
+    s.dict.machine.dismiss()
+    let _ = Mac.front()
+}
+
+/// Places the dictation panel centered over the floating box if torn out, or at the screen default.
+pub fn sync_dict_pos(mut s: State) needs { Mac } {
+    let dbw = dict_box_width(s.dict.machine.stage)
+    let dbh = dict_box_height(s.dict.machine.stage)
+    if s.box.out && s.box.has_pos {
+        let normal_bw = current_box_w(s)
+        let cx = s.box.x + normal_bw * 0.5
+        s.dict.x = cx - dbw * 0.5
+        let top = Mac.screen_top(cx, s.box.y + 24.0)
+        let gd = box_grow_down(s.box.y, dbh, top)
+        s.dict.y = box_origin_y(s.box.y, dbh, gd)
+    } else {
+        s.dict.x = Mac.default_box_x(dbw)
+        s.dict.y = Mac.default_box_y()
+    }
+}

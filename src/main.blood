@@ -1,1216 +1,330 @@
-/// The window: one box to find or start a note, the matching notes under it, and the page below.
+/// Entry point, grouped application state, window shell, and top-level message and bridge event dispatch.
+/// Feature logic lives in `library.blood`, `recording.blood`, `dictating.blood`, `highlights.blood`, and `floating.blood`.
 namespace bloodbook
 
-/// What the box at the top is doing.
+/// What the top box is currently doing.
 @derive(Copy, Eq) pub enum Mode { Find, Rename, Trash, Audio, Send }
 
-/// How a recording is made. Speak is the microphone, Listen the Mac's sound, Call both.
+/// How a recording is made: Speak is the microphone, Listen the Mac's sound, Call both.
 @derive(Copy, Eq) pub enum Kind { Speak, Listen, Call }
 
-pub enum Msg { Wake, Tick, Save, Box(ui.FieldChange), Query(str), Record(Kind), MenuRecord { x: f32, y: f32, in_box: bool }, Light(bool), Lights, Take { send: bool, which: i32 }, Catch, ShowBox(bool), HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CursorHand(bool), DictUndo, DictOpen, DictAllow, DictOk, Stop, Play, PlayStop, Seek(f32), Enter, Escape, Up, Down, Pick(u64), Open(u64), Hover(i64), Wheel(f32), Rename, Trash, Noop }
-
-/// Where a phrase ends, and the time mark that opens its paragraph, or 0.
-@derive(Copy) pub struct Spoken { pub at: u64, pub to: u64, pub mark: u64 }
-
-/// A corrected phrase waiting for its speaker.
-pub struct Owed { pub span: Spoken, pub words: Vec<Word> }
-
-/// The page, and the small box that floats over other apps while BloodBook listens.
+/// The main page window and the floating box panel.
 @derive(Copy, Eq) pub enum Win { Page, Box }
 
+/// Where a spoken phrase ends, and the time mark id that opens its paragraph, or 0.
+@derive(Copy) pub struct Spoken { pub at: u64, pub to: u64, pub mark: u64 }
+
+/// A corrected phrase waiting for its speaker label or highlight window.
+pub struct Owed { pub span: Spoken, pub words: Vec<Word> }
+
+/// UI messages handled by `update`.
+pub enum Msg {
+    Wake, Tick, Save
+    Box(ui.FieldChange), Query(str)
+    Record(Kind), MenuRecord { x: f32, y: f32, in_box: bool }, Stop
+    Light(bool), Take { send: bool, which: i32 }, Catch
+    HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CursorHand(bool)
+    DictUndo, DictOpen, DictAllow, DictOk
+    Play, PlayStop, Seek(f32)
+    Enter, Escape, Up, Down, Open(u64), Hover(i64), Wheel(f32), Rename, Trash, Noop
+}
+
+/// The notes folder, current search, open note, and active word list.
+pub struct Library {
+    pub dir: str
+    pub notes: Vec<Note> = []
+    pub hits: Vec<u64> = []
+    pub query: str = ""
+    pub field: ui.TextField = ui.TextField {}
+    pub mode: Mode = .Find
+    pub open: str = ""
+    pub first: u64 = 0
+    pub hover: i64 = -1
+    pub slide: f32 = 0.0
+    pub dirty: bool = false
+    pub list: str = ""
+    pub words: Words = Words {}
+}
+
+/// Active voice recording, live transcript merge state, and speaker tracking.
+pub struct Recording {
+    pub note: str = ""
+    pub kind: Kind = .Speak
+    pub last_kind: Kind = .Listen
+    pub sound: str = ""
+    pub active: bool = false
+    pub level: i32 = 0
+    pub live: Live = Live {}
+    pub phrase: Option<u64> = .None
+    pub opened: u64 = 0
+    pub said: str = ""
+    pub labels: bool = false
+    pub known: u64 = 0
+    pub turns: Vec<Turn> = []
+    pub voices: Vec<Voice> = []
+    pub speaker: str = ""
+    pub ends: Vec<Spoken> = []
+    pub owed: Vec<Owed> = []
+    pub mark: u64 = 0
+    pub recent: Vec<Owed> = []
+    pub catches: Vec<Catch> = []
+    pub caught_at: i64 = 0
+    pub ended: i64 = 0
+    pub saved_at: i64 = 0
+    pub seconds: u64 = 0
+}
+
+/// Audio playback state for the open note.
+pub struct Player {
+    pub audio: str = ""
+    pub length: i32 = -1
+    pub at: i32 = -1
+    pub playing: bool = false
+}
+
+/// Floating capsule position, hover timing, tear-off state, and live word lines.
+pub struct FloatingBox {
+    pub line: str = ""
+    pub settled_line: str = ""
+    pub live_line: str = ""
+    pub wanted: bool = true
+    pub away: bool = false
+    pub out: bool = false
+    pub words_pinned: bool = false
+    pub hover: bool = false
+    pub hover_since_ms: u64 = 0
+    pub left_since_ms: u64 = 0
+    pub words_hover_open: bool = false
+    pub suppress_hover: bool = false
+    pub height: f32 = 48.0
+    pub height_from: f32 = 48.0
+    pub height_to: f32 = 48.0
+    pub height_start_ms: u64 = 0
+    pub grow_down: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub has_pos: bool = false
+    pub dragging: bool = false
+    pub landing: bool = false
+    pub cursor_hand: bool = false
+    pub last_under: f32 = 88.0
+}
+
+/// Dictation into any app: state machine, level meter, pending delivery, and panel origin.
+pub struct Dictating {
+    pub machine: Dict = Dict {}
+    pub level: i32 = 0
+    pub pending: str = ""
+    pub app: str = ""
+    pub note: str = ""
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+/// Current page text selection and pending quote waiting to be sent to Notion.
+pub struct Selection {
+    pub kind: i32 = 0
+    pub x: i32 = -1
+    pub y: i32 = -1
+    pub quote: str = ""
+}
+
+/// Full application state, grouped by subject.
 pub struct State {
-    dir: str
-    notes: Vec<Note> = []
-    hits: Vec<u64> = []
-    query: str = ""
-    field: ui.TextField = ui.TextField {}
-    mode: Mode = .Find
-    /// Name of the open note, or empty.
-    open: str = ""
-    first: u64 = 0
-    hover: i64 = -1
-    slide: f32 = 0.0
-    dirty: bool = false
-    ready: bool = false
-    dark: bool = false
-    reduce: bool = false
-    now: i64 = 0
-    note: str = ""
-    fd: i32 = -1
-    to_box: bool = true
-    want_quit: bool = false
-    tray_state: u32 = 99
-    script: bool = false
-    voice: bool = false
-    calls: bool = false
-    who: bool = false
-    names: bool = false
-    marks: bool = false
-    look: bool = false
-    drag: bool = false
-    desk: bool = false
-    dictate: bool = false
-    /// Dictation into any app.
-    dict: Dict = Dict {}
-    dict_level: i32 = 0
-    dict_pending: str = ""
-    dict_app: str = ""
-    dict_note: str = ""
-    dict_x: f32 = 0.0
-    dict_y: f32 = 0.0
-    /// Name of the note being written by voice, or empty.
-    rec: str = ""
-    kind: Kind = .Speak
-    last_kind: Kind = .Listen
-    sound: str = ""
-    recording: bool = false
-    level: i32 = 0
-    live: Live = Live {}
-    phrase: Option<u64> = .None
-    opened: u64 = 0
-    said: str = ""
-    /// Speaker labels: whether they are on, how far the voices are known, and phrases without one yet.
-    labels: bool = false
-    known: u64 = 0
-    turns: Vec<Turn> = []
-    voices: Vec<Voice> = []
-    speaker: str = ""
-    ends: Vec<Spoken> = []
-    owed: Vec<Owed> = []
-    mark: u64 = 0
-    /// Phrases from the last half minute, whose words can still be highlighted from the box.
-    recent: Vec<Owed> = []
-    catches: Vec<Catch> = []
-    caught_at: i64 = 0
-    /// The floating box: what it shows, whether it is wanted, whether another app is in front, and tear-off state.
-    line: str = ""
-    settled_line: str = ""
-    live_line: str = ""
-    box: bool = true
-    away: bool = false
-    out: bool = false
-    words_pinned: bool = false
-    box_hover: bool = false
-    hover_since_ms: u64 = 0
-    left_since_ms: u64 = 0
-    words_hover_open: bool = false
-    suppress_hover: bool = false
-    box_h: f32 = 48.0
-    box_h_from: f32 = 48.0
-    box_h_to: f32 = 48.0
-    box_h_start_ms: u64 = 0
-    box_grow_down: bool = false
-    box_x: f32 = 0.0
-    box_y: f32 = 0.0
-    box_has_pos: bool = false
-    dragging_box: bool = false
-    landing: bool = false
-    cursor_hand: bool = false
-    last_under: f32 = 88.0
-    /// What is selected on the page, where its bar goes, how many highlights it has, and the quote waiting to be sent.
-    sel: i32 = 0
-    sel_x: i32 = -1
-    sel_y: i32 = -1
-    lights: i32 = 0
-    quote: str = ""
-    /// When the quick engine finished, or 0. Corrections can still be on their way.
-    ended: i64 = 0
-    /// Name of the word list note in use, or empty, and what it holds.
-    list: str = ""
-    words: Words = Words {}
-    saved_at: i64 = 0
-    seconds: u64 = 0
-    /// The open note's audio file, its length in seconds (-1 if unknown), and where playing has got to.
-    audio: str = ""
-    sound_len: i32 = -1
-    at: i32 = -1
-    playing: bool = false
-    ticks: u64 = 0
+    pub lib: Library
+    pub rec: Recording = Recording {}
+    pub play: Player = Player {}
+    pub box: FloatingBox = FloatingBox {}
+    pub dict: Dictating = Dictating {}
+    pub sel: Selection = Selection {}
+    pub selftest: SelfTest = .Off
+    pub ready: bool = false
+    pub dark: bool = false
+    pub reduce: bool = false
+    pub now: i64 = 0
+    pub note: str = ""
+    pub utf8_warned: bool = false
+    pub fd: i32 = -1
+    pub to_box: bool = true
+    pub want_quit: bool = false
+    pub tray_state: u32 = 99
+    pub ticks: u64 = 0
 }
 
-/// Puts text in the box, selected so that typing replaces it.
-priv fn fill_box(mut s: State, text: str) {
-    s.field.set(text)
-    s.field.select_all()
-}
-
-priv fn at_open(s: State) -> Option<u64> {
-    for i in 0u64..s.notes.len() { if s.notes[i].name == s.open { return .Some(i) } }
-    .None
-}
-
-/// Where the open note is among the matches.
-priv fn row_open(s: State) -> Option<u64> {
-    let .Some(n) = at_open(s) else { return .None }
-    for i in 0u64..s.hits.len() { if s.hits[i] == n { return .Some(i) } }
-    .None
-}
-
-/// Puts a note on the page, or clears it.
-priv fn turn_to(mut s: State, note: Option<u64>) needs { Mac } {
-    match note {
-        .Some(n) => {
-            if s.notes[n].name != s.open {
-                s.open = s.notes[n].name.clone()
-                if s.open == s.rec { let _ = Mac.live_show() } else { let _ = Mac.set_text(s.notes[n].text, 1) }
-            }
-        }
-        .None => {
-            s.open = ""
-            let _ = Mac.set_text("", 0)
-        }
-    }
-    find_audio(mut s)
-    put_head(s)
-    if row_open(s) is .Some(r) {
-        if r < s.first { s.first = r }
-        if r >= s.first + ROWS { s.first = r + 1 - ROWS }
+/// Dispatches one parsed event from the Objective-C bridge to the owning feature.
+pub fn mac_event(mut s: State, raw: str) needs { Mac, std.sys.Fs } {
+    match parse_event(raw) {
+        .KeyDown => on_dict_key_down(mut s)
+        .KeyUp => on_dict_key_up(mut s)
+        .KeyEsc => on_dict_key_esc(mut s)
+        .DictHeard { line } => on_dict_heard(mut s, line)
+        .DictQuickEnd => on_dict_quick_end(mut s)
+        .DictNoExact => on_dict_no_exact(mut s)
+        .DictError { msg } => on_dict_error(mut s, msg)
+        .DictTyped => on_dict_typed(mut s)
+        .DictTypeFailed => on_dict_type_failed(mut s)
+        .Heard { line } => hear_line(mut s, line)
+        .VoiceEnd => end_voice(mut s)
+        .FixStopped => { settle_all(mut s); if_done(mut s) }
+        .Turn { line } => on_speaker_turn(mut s, line)
+        .SpeakersEnd => on_speakers_end(mut s)
+        .Named { old, new } => on_speaker_named(mut s, old, new)
+        .KindPicked { kind } => pick_record_kind(mut s, kind)
+        .WordList { name } => pick_word_list(mut s, name)
+        .WordListClear => pick_word_list(mut s, "")
+        .OpenList => open_word_list(mut s)
+        .HearFrom { at, file } => hear_from(mut s, at, file)
+        .Error { msg } => { s.note = msg }
+        .Sent { msg } => { s.note = msg }
+        .SelectionChanged => sync_sel(mut s)
+        .TakeQuote { send, which } => take_quote(mut s, send, which)
+        .ToggleLight => set_light(mut s, Mac.sel() != 2)
+        .ShowLights => { let _ = Mac.lights_show() }
+        .BoxTorn => on_box_torn(mut s)
+        .BoxCarried => on_box_carried(mut s)
+        .BoxDropped => on_box_dropped(mut s)
+        .BoxPutBack => on_box_put_back(mut s)
+        .AppMoved => { s.box.away = Mac.away() == 1 }
+        .PageEdited => { s.lib.dirty = true }
+        .AppFront => { keep(mut s); reload(mut s) }
+        .Find => start_find(mut s)
+        .Rename => start_rename(mut s)
+        .Trash => start_trash(mut s)
+        .NextNote => step(mut s, true)
+        .PrevNote => step(mut s, false)
+        .ShowMore => { let _ = Mac.menu_more(0.0, 0.0, if s.play.audio.len() > 0 { 1 } else { 0 }) }
+        .DropAudio => start_drop_audio(mut s)
+        .Quit => { s.want_quit = true }
+        .TrayToggle => if s.rec.active { stop_recording(mut s) } else { let k = s.rec.last_kind; record(mut s, k) }
+        .TrayCatch => catch_now(mut s)
+        .TrayBox => on_tray_box(mut s)
+        .Unknown { .. } => {}
     }
 }
 
-/// The kind of recording behind a number from the bridge.
-priv fn kind_of(n: i32) -> Kind { match n { 1 => .Speak, 3 => .Call, _ => .Listen } }
-
-priv fn kind_num(k: Kind) -> u32 { match k { .Speak => 1u32, .Listen => 2u32, .Call => 3u32 } }
-
-/// Updates the menu bar icon whenever its state changes.
-priv fn sync_tray(mut s: State) needs { Mac } {
-    let want: u32 = if !s.recording { 0 } else if s.box || s.out { 1 } else { 2 }
-    if want != s.tray_state {
-        s.tray_state = want
-        let _ = Mac.tray(want)
+/// Drains all queued bridge events and schedules an autosave when the page becomes dirty.
+priv fn drain_events(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    let raw: [u8; 8192] = [0; 8192]
+    let was = s.lib.dirty
+    while true {
+        let n = Mac.next_event(mut raw)
+        if n == -1 { break }
+        if n < 0 { continue }
+        let name = read_utf8_once(raw[0..n.to_u64()], mut s.utf8_warned, mut s.note)
+        if name.len() > 0 { mac_event(mut s, name) }
     }
+    if s.lib.dirty && !was { cmds.after(std.time.millis(500), .Save) }
 }
 
-priv fn save_box_pref(s: State) needs { Mac } {
-    let _ = Mac.box_pref_set(if s.out { 1 } else { 0 }, if s.words_pinned { 1 } else { 0 }, if s.box_has_pos { 1 } else { 0 }, s.box_x, s.box_y)
-}
-
-priv fn sync_under(mut s: State) needs { Mac } {
-    let want = page_under(s.out)
-    if want != s.last_under {
-        s.last_under = want
-        let _ = Mac.under(want)
+/// Runs one-time initialization once the Objective-C page editor attaches to the window.
+priv fn init_ready(mut s: State) needs { Mac, std.sys.Fs } {
+    s.ready = true
+    let _ = Mac.layout(TOP_H)
+    let _ = Mac.under(88.0)
+    s.rec.last_kind = kind_of(Mac.kind_get())
+    s.reduce = Mac.reduce() == 1
+    let bits = Mac.box_pref_get()
+    s.box.out = (bits & 1) != 0
+    s.box.words_pinned = (bits & 2) != 0
+    if (bits & 4) != 0 {
+        s.box.x = Mac.box_pref_x()
+        s.box.y = Mac.box_pref_y()
+        s.box.has_pos = true
     }
-}
-
-priv fn current_box_w(s: State) -> f32 {
-    box_width(s.recording, s.kind is .Speak, !s.recording && s.rec.len() > 0, s.playing || s.at >= 0, s.audio.len() > 0)
-}
-
-priv fn ensure_box_pos(mut s: State) needs { Mac } {
-    let bw = current_box_w(s)
-    if !s.box_has_pos || Mac.on_screen(s.box_x, s.box_y, bw, BOX_H_CLOSED) == 0 {
-        s.box_x = Mac.default_box_x(bw)
-        s.box_y = Mac.default_box_y()
-        s.box_has_pos = true
-    }
-}
-
-priv fn sync_box_words(mut s: State) needs { Mac } {
-    let now_ms = Mac.now_ms().to_u64()
-    if !s.recording {
-        s.words_hover_open = false
-    } else if !s.suppress_hover {
-        s.words_hover_open = words_step(s.recording, false, s.box_hover, s.words_hover_open, s.hover_since_ms, s.left_since_ms, now_ms)
-    }
-    let want_open = s.recording && (s.words_pinned || s.words_hover_open)
-    let want_h = if want_open { BOX_H_OPEN } else { BOX_H_CLOSED }
-    if want_h != s.box_h_to {
-        s.box_h_from = s.box_h
-        s.box_h_to = want_h
-        s.box_h_start_ms = now_ms
-        if want_open {
-            let top = Mac.screen_top(s.box_x + 40.0, s.box_y + 24.0)
-            s.box_grow_down = box_grow_down(s.box_y, BOX_H_OPEN, top)
-        }
-    }
-    let elapsed = if now_ms >= s.box_h_start_ms { now_ms - s.box_h_start_ms } else { 0u64 }
-    s.box_h = anim_height(s.box_h_from, s.box_h_to, elapsed, BOX_GROW_MS, s.reduce)
-}
-
-priv fn box_over_landing(s: State, x: f32, y: f32) -> bool needs { Mac } {
-    let bw = current_box_w(s)
-    let cy = if s.box_grow_down { y + s.box_h - BOX_H_CLOSED * 0.5 } else { y + BOX_H_CLOSED * 0.5 }
-    over_landing(x + bw * 0.5, cy, Mac.page_x(), Mac.page_y(), Mac.page_w(), Mac.page_h(), Mac.page_open() == 1)
-}
-
-/// Reads the current page selection and its bar position.
-priv fn sync_sel(mut s: State) needs { Mac } {
-    s.sel = Mac.sel()
-    let sx = Mac.sel_x()
-    let sy = Mac.sel_y()
-    if !s.look || sx >= 0 {
-        s.sel_x = sx
-        s.sel_y = sy
-    }
-}
-
-/// Tells the page what to put at its top.
-priv fn put_head(s: State) needs { Mac } {
-    let raw: [u8; 256] = [0; 256]
-    let n = if s.audio.len() > 0 { Mac.heard("${s.dir}/${s.audio}", mut raw) } else if at_open(s) is .Some(i) { Mac.edited(s.notes[i].modified, mut raw) } else { 0 }
-    let facts = if n > 0 { std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "" } } else { "" }
-    let meta = if s.rec.len() > 0 && s.open == s.rec { match s.kind { .Speak => "Speaking now", .Listen => "Listening now", .Call => "Recording the call" } } else { facts }
-    let _ = Mac.head(s.open, meta, "Write here, or press ${kind_name(s.last_kind)}")
-}
-
-/// Notes the open note's audio and its length.
-priv fn find_audio(mut s: State) needs { Mac } {
-    let was = s.audio.clone()
-    s.audio = if at_open(s) is .Some(n) && s.open != s.rec { audio_of(s.notes[n].text) ?? "" } else { "" }
-    s.sound_len = if s.audio.len() > 0 { Mac.sound_len("${s.dir}/${s.audio}") } else { 0 - 1 }
-    if s.audio != was { let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
-}
-
-priv fn search(mut s: State) needs { Mac } {
-    s.hits = find(s.notes, s.query)
-    s.first = 0
-    let _ = Mac.marks(s.query)
-}
-
-/// Reads the folder again, keeping the open note open.
-priv fn reload(mut s: State) needs { Mac, std.sys.Fs } {
-    let old = if at_open(s) is .Some(n) { s.notes[n].text.clone() } else { "" }
-    s.notes = try { load(s.dir)? } catch { _ => { s.note = "Can't read ${s.dir}"; return } }
-    let first = s.first
-    search(mut s)
-    s.first = first
-    if s.open.len() > 0 {
-        match at_open(s) {
-            .Some(n) => { if s.notes[n].text != old && s.open != s.rec { let _ = Mac.set_text(s.notes[n].text, 1) } }
-            .None => turn_to(mut s, .None)
-        }
-    }
-}
-
-/// Writes the page to its file.
-priv fn keep(mut s: State) needs { Mac, std.sys.Fs } {
-    if !s.dirty { return }
-    let .Some(n) = at_open(s) else { s.dirty = false; return }
-    let size = Mac.text_len()
-    if size < 0 { return }
-    let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
-    if Mac.get_text(mut raw) != size { return }
-    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => { s.note = "This page could not be saved"; return } }
-    let ok = try { save(s.dir, s.open, text)?; true } catch { _ => false }
-    if !ok { s.note = "Can't save “${s.open}”. It is still on the page."; return }
-    s.dirty = false
-    s.note = ""
-    s.notes[n].text = text.clone()
-    s.notes[n].modified = s.now
-    s.notes.sort_by(|a: Note, b: Note| -> std.Ordering { b.modified.cmp(a.modified) })
-    s.hits = find(s.notes, s.query)
-    find_audio(mut s)
-    if s.open == s.list { use_list(mut s) }
-}
-
-priv fn stamp(form: u32) -> str needs { Mac } {
-    let raw: [u8; 64] = [0; 64]
-    let n = Mac.stamp(form, mut raw)
-    if n <= 0 { return "now" }
-    std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "now" }
-}
-
-/// Saves the note being written by voice, whether or not it is on the page.
-priv fn keep_voice(mut s: State) needs { Mac, std.sys.Fs } {
-    if s.rec.len() == 0 { return }
-    let size = Mac.live_len()
-    if size < 0 { return }
-    let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
-    if Mac.live_get(mut raw) != size { return }
-    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => { return } }
-    let ok = try { save(s.dir, s.rec, text)?; true } catch { _ => false }
-    if !ok { s.note = "Can't save “${s.rec}”. It is still in the app."; return }
-    s.saved_at = s.now
-    for note in mut s.notes { if note.name == s.rec { note.text = text.clone(); note.modified = s.now } }
-}
-
-priv fn record(mut s: State, kind: Kind) needs { Mac, std.sys.Fs } {
-    if s.rec.len() > 0 { return }
-    keep(mut s)
-    if s.open.len() == 0 {
-        let want = if s.query.trim().len() > 0 { s.query.clone() } else { "${if kind is .Speak { "Spoken" } else if kind is .Listen { "Heard" } else { "Call" }} ${stamp(1)}" }
-        let name = free_name(s.notes, want)
-        let ok = try { save(s.dir, name, "")?; true } catch { _ => false }
-        if !ok { s.note = "Can't start a note in ${s.dir}"; return }
-        s.open = name.clone()
-        reload(mut s)
-        let _ = Mac.set_text("", 1)
-    }
-    let sound = "audio/${stamp(0)}-${match kind { .Speak => "speak", .Listen => "listen", .Call => "call" }}.aac"
-    let _ = Mac.live_begin(if kind is .Speak { 1 } else { 0 })
-    let got = Mac.rec_start(match kind { .Speak => 1u32, .Listen => 2u32, .Call => 3u32 }, "${s.dir}/$sound")
-    if got != 0 {
-        let _ = Mac.live_end()
-        s.note = match got { -2 => "The speech engine or its model is missing. Run build.sh again.", -3 => "The audio file could not be made", _ => "Still finishing the last recording" }
-        return
-    }
-    s.rec = s.open.clone()
-    s.kind = kind
-    s.last_kind = kind
-    let _ = Mac.kind_set(kind_num(kind))
-    s.sound = move sound
-    s.recording = true
-    s.level = 0
-    s.live = Live {}
-    s.ended = 0
-    s.labels = Mac.who_on() == 1
-    // Without voices to wait for, a phrase is finished as soon as it is corrected.
-    s.known = if s.labels { 0 } else { 1000000000000 }
-    s.recent = []
-    s.catches = []
-    s.line = ""
-    s.settled_line = ""
-    s.live_line = ""
-    s.turns = []
-    s.voices = []
-    s.ends = []
-    s.owed = []
-    s.mark = 0
-    s.opened = 0
-    s.speaker = ""
-    // A note recorded into before already has a Speaker 1.
-    if at_open(s) is .Some(n) {
-        let k: u64 = 1
-        while s.notes[n].text.contains("**Speaker $k:**") { s.voices.push(Voice { who: 100 + k.to_i64(), name: "Speaker $k" }); k += 1 }
-    }
-    let _ = Mac.fix_start()
-    use_list(mut s)
-    s.phrase = .None
-    s.said = ""
-    s.note = ""
-    s.seconds = 0
-    s.audio = ""
-    s.sound_len = 0 - 1
-    if !(kind is .Speak) {
-        let gap = if Mac.live_len() > 0 { "\n\n" } else { "" }
-        let _ = Mac.live_add("$gap[Audio from ${if kind is .Call { "Call" } else { "Listen" }}, ${stamp(1)}](${s.sound})\n")
-    }
-    put_head(s)
-    let _ = Mac.focus(1)
-}
-
-/// One line from the speech engine.
-priv fn hear_line(mut s: State, line: str) needs { Mac, std.sys.Fs } {
-    let .Some(h) = heard(line) else { return }
-    if s.rec.len() == 0 { return }
-    let at = h.at
-    let text = h.text.clone()
-    if h.kind == 67u8 { if s.ended > 0 { s.ended = s.now }; correct_phrase(mut s, at, text); keep_voice(mut s); if_done(mut s); return }
-    let last = h.kind == 70u8
-    if s.phrase != .Some(at) {
-        if text.len() == 0 { return }
-        s.phrase = .Some(at)
-        s.mark = 0
-        if !(s.kind is .Speak) && (s.said.len() == 0 || opens_paragraph(if at > s.opened { at - s.opened } else { 0 }, s.said)) {
-            let id = s.live.next
-            s.live.next += 1
-            let _ = Mac.word_mark(s.live.tail, id, "${if s.said.len() == 0 { "\n" } else { "\n\n" }}[${clock(at / 1000)}] ")
-            s.live.tail = id
-            s.mark = id
-            s.opened = at
-        }
-    }
-    let better = s.words.fix(text)
-    if better.len() > 0 { s.line = tail_of(better, 110) }
-    let marks = page_state(s.live.words)
-    if !last {
-        if better.len() > 0 { s.live_line = tail_of(better, 90) }
-        apply_steps(s.live.hear(better, marks, false))
-        if s.now > s.saved_at + 2 { keep_voice(mut s) }
-        return
-    }
-    if better.len() > 0 { s.settled_line = tail_of(better, 90); s.live_line = "" }
-    apply_steps(s.live.finish(at, better, marks))
-    if text.len() > 0 { s.said = text.clone() }
-    let waiting = false
-    for p in s.live.past { if p.at == at { waiting = true } }
-    if waiting { s.ends.push(Spoken { at, to: h.to, mark: s.mark }) }
-    // The phrase stays gray until the larger model has read it.
-    if waiting && Mac.fix(at, h.to) != 0 { correct_phrase(mut s, at, "") }
-    keep_voice(mut s)
-}
-
-/// What the page holds for each word.
-priv fn page_state(words: Vec<Word>) -> Vec<Mark> needs { Mac } {
-    let marks: Vec<Mark> = []
-    let raw: [u8; 1024] = [0; 1024]
-    for w in words {
-        let n = Mac.word_text(w.id, mut raw)
-        marks.push(if n == -1 { .Gone } else if n >= 0 && std.bytes.eq(raw[0..n.to_u64()], w.heard) { .Same } else { .Edited })
-    }
-    marks
-}
-
-priv fn apply_steps(steps: Vec<Step>) needs { Mac } {
-    for step in steps {
-        let _ = match step {
-            .Put { after, before, id, text } => Mac.word_put(after, before, id, text)
-            .Change { id, text } => Mac.word_change(id, text)
-            .Drop { id } => Mac.word_drop(id)
-        }
-    }
-}
-
-/// Puts the larger model's reading of a phrase on the page and lets go of its words.
-priv fn correct_phrase(mut s: State, at: u64, text: str) needs { Mac } {
-    let marks: Vec<Mark> = []
-    for p in s.live.past { if p.at == at { marks = page_state(p.words) } }
-    let c = s.live.correct(at, s.words.fix(text), marks)
-    apply_steps(c.steps)
-    let rest: Vec<Spoken> = []
-    let owed = false
-    for e in s.ends {
-        if e.at != at { rest.push(e); continue }
-        // Black already, but the words keep their numbers until the speaker is known.
-        for w in c.words { let _ = Mac.word_settle(w.id, 1) }
-        s.owed.push(Owed { span: e, words: copy_words(c.words) })
-        owed = true
-    }
-    s.ends = move rest
-    if owed { label_ready(mut s) } else { let_go(s, c.words) }
-    let _ = Mac.live_style()
-}
-
-/// Makes words plain text, except any that a later phrase is placed after.
-priv fn let_go(s: State, words: Vec<Word>) needs { Mac } {
-    for w in words {
-        let keep = w.id == s.live.tail
-        for p in s.live.past { if p.before == w.id { keep = true } }
-        let _ = Mac.word_settle(w.id, if keep { 1 } else { 0 })
-    }
-}
-
-/// Labels each waiting phrase whose voices are known, oldest first.
-priv fn label_ready(mut s: State) needs { Mac } {
-    let left: Vec<Owed> = []
-    let stuck = false
-    let ready: Vec<Owed> = []
-    for o in s.owed {
-        let copy = Owed { span: o.span, words: copy_words(o.words) }
-        if stuck || o.span.to > s.known { stuck = true; left.push(copy) } else { ready.push(copy) }
-    }
-    s.owed = move left
-    for o in ready { label(mut s, o) }
-    if ready.len() > 0 { let _ = Mac.live_style() }
-}
-
-/// Names the speaker at the start of a paragraph, and starts a new one where the voice changes.
-priv fn label(mut s: State, o: Owed) needs { Mac } {
-    let said: Vec<str> = []
-    for w in o.words { said.push(w.heard.clone()) }
-    let cuts = who_spoke(said, s.turns, o.span.at, o.span.to)
-    let raw: [u8; 1024] = [0; 1024]
-    let opens = o.span.mark > 0 && Mac.word_text(o.span.mark, mut raw) != -1
-    if cuts.len() == 0 && opens && s.speaker.len() > 0 { let _ = Mac.word_mark(o.span.mark, o.span.mark, "**${s.speaker}:** ") }
-    for i in 0u64..cuts.len() {
-        let c = cuts[i]
-        let name = name_of(mut s.voices, c.who)
-        if i == 0 && opens { let _ = Mac.word_mark(o.span.mark, o.span.mark, "**$name:** ") }
-        else if name != s.speaker {
-            for k in c.word..o.words.len() { if Mac.turn(o.words[k].id, "\n\n[${clock(c.at / 1000)}] **$name:** ") == 0 { break } }
-            if c.at > s.opened { s.opened = c.at }
-        }
-        s.speaker = name
-    }
-    s.recent.push(Owed { span: o.span, words: copy_words(o.words) })
-    for c in s.catches { if caught(c, o.span.at, o.span.to) { light_phrase(o); break } }
-    let old: Vec<Owed> = []
-    let fresh: Vec<Owed> = []
-    for r in s.recent {
-        let copy = Owed { span: r.span, words: copy_words(r.words) }
-        if r.span.to + 40000 < o.span.to { old.push(copy) } else { fresh.push(copy) }
-    }
-    s.recent = move fresh
-    for r in old { let_go(s, r.words) }
-    // Voices from before this phrase are no longer needed.
-    let later: Vec<Turn> = []
-    for t in s.turns { if t.to > o.span.at { later.push(t) } }
-    s.turns = move later
-}
-
-/// Highlights a whole phrase, from its first word still on the page to its last.
-priv fn light_phrase(o: Owed) needs { Mac } {
-    let raw: [u8; 1024] = [0; 1024]
-    let first: u64 = 0
-    let last: u64 = 0
-    for w in o.words {
-        if Mac.word_text(w.id, mut raw) == -1 { continue }
-        if first == 0 { first = w.id }
-        last = w.id
-    }
-    if first > 0 { let _ = Mac.word_light(first, last) }
-}
-
-/// The box's Highlight button: keeps the last twelve seconds, in whole phrases.
-priv fn catch_now(mut s: State) needs { Mac, std.sys.Fs } {
-    if !s.recording { return }
-    let to = Mac.rec_ms().to_u64()
-    let c = Catch { from: if to > 12000 { to - 12000 } else { 0 }, to }
-    s.catches.push(c)
-    for r in s.recent { if caught(c, r.span.at, r.span.to) { light_phrase(r) } }
-    s.caught_at = s.now
-    let _ = Mac.live_style()
-    keep_voice(mut s)
-}
-
-/// Reads a highlight or the selection from the page.
-priv fn parts_of(which: i32) -> str needs { Mac } {
-    let size = Mac.parts(which)
-    if size <= 0 { return "" }
-    let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
-    if Mac.parts_get(mut raw) != size { return "" }
-    std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => "" }
-}
-
-/// Copies a quote, or asks which Inspiration source it belongs to.
-priv fn take_quote(mut s: State, send: bool, which: i32) needs { Mac, std.sys.Fs } {
-    let raw = parts_of(which)
-    if raw.len() == 0 { s.note = "Select some words first"; return }
-    if !send {
-        let _ = Mac.clip(quote_text(read_parts(raw), s.open))
-        s.note = "Quote copied"
-        return
-    }
-    keep(mut s)
-    s.quote = raw
-    let buf: [u8; 1024] = [0; 1024]
-    let n = Mac.source_get(s.open, mut buf)
-    let was = if n > 0 { std.text.from_utf8_slice(buf[0..n.to_u64()]) catch { std.Malformed { .. } => "" } } else { "" }
-    s.mode = .Send
-    let title = if was.len() > 0 { was } else { s.open.clone() }
-    fill_box(mut s, title)
-    s.note = "Which source in Inspiration? Return sends this quote to Notion. Esc cancels."
-    s.to_box = true
-}
-
-/// Closes the note once every word is corrected and labeled.
-priv fn if_done(mut s: State) needs { Mac, std.sys.Fs } {
-    if s.ended > 0 && s.live.past.len() == 0 && s.owed.len() == 0 { finish(mut s) }
-}
-
-/// Stops waiting for corrections and keeps the quick reading.
-priv fn settle_all(mut s: State) needs { Mac } {
-    while s.live.past.len() > 0 { let at = s.live.past[0].at; correct_phrase(mut s, at, "") }
-}
-
-/// Reads the chosen word list again, and tells the larger model its terms.
-priv fn use_list(mut s: State) needs { Mac } {
-    let found = false
-    for n in s.notes { if n.name == s.list { s.words = read_words(n.text); found = true } }
-    if !found { s.list = ""; s.words = Words {} }
-    let _ = Mac.fix_words(s.words.terms)
-}
-
-/// The quick engine has written its last words. The larger model may still owe some.
-priv fn end_voice(mut s: State) needs { Mac, std.sys.Fs } {
-    if s.rec.len() == 0 { return }
-    s.ended = s.now
-    if_done(mut s)
-}
-
-/// Every word is in: closes the live note.
-priv fn finish(mut s: State) needs { Mac, std.sys.Fs } {
-    if s.rec.len() == 0 { return }
-    settle_all(mut s)
-    s.known = 1000000000000
-    label_ready(mut s)
-    let _ = Mac.fix_stop()
-    s.recent = []
-    s.catches = []
-    s.ended = 0
-    if s.recording { let _ = Mac.rec_stop(); s.recording = false; s.note = "The speech engine stopped. The audio is saved." }
-    if s.kind is .Speak { let _ = Mac.live_add("\n\n[Audio from Speak, ${stamp(1)}](${s.sound})\n") }
-    keep_voice(mut s)
-    let _ = Mac.live_end()
-    let was = s.rec.clone()
-    s.rec = ""
-    s.dirty = false
-    s.hits = find(s.notes, s.query)
-    if s.open == was { find_audio(mut s) }
-    put_head(s)
-}
-
-priv fn hear_from(mut s: State, at: f32, file: str) needs { Mac } {
-    if file == s.sound && s.rec.len() > 0 { s.note = "You can play this after you stop"; return }
-    if Mac.play("${s.dir}/$file", at) == 0 {
-        s.audio = file.clone()
-        s.sound_len = Mac.sound_len("${s.dir}/$file")
-        s.note = ""
-    } else { s.note = "The audio for this is missing" }
-}
-
-priv fn enter(mut s: State) needs { Mac, std.sys.Fs } {
-    match s.mode {
-        .Find => {
-            if s.open.len() == 0 {
-                if clean_name(s.query) == "Untitled" && s.query.len() == 0 { return }
-                let name = free_name(s.notes, s.query)
-                let ok = try { save(s.dir, name, "")?; true } catch { _ => false }
-                if !ok { s.note = "Can't start a note in ${s.dir}"; return }
-                s.open = name.clone()
-                reload(mut s)
-                let _ = Mac.set_text("", 1)
-                put_head(s)
-            }
-            let _ = Mac.focus(1)
-        }
-        .Rename => {
-            let to = clean_name(s.field.value)
-            if to != s.open {
-                let ok = try { rename_note(s.dir, s.open, to)?; true } catch { _ => false }
-                if !ok { s.note = "There is already a note called “$to”"; return }
-                if s.rec == s.open { s.rec = to.clone() }
-                s.open = to.clone()
-                reload(mut s)
-                put_head(s)
-            }
-            s.mode = .Find
-            let q = s.query.clone()
-            fill_box(mut s, q)
-            s.note = ""
-            let _ = Mac.focus(1)
-        }
-        .Send => {
-            let title = s.field.value.trim().clone()
-            if title.len() == 0 { s.note = "Type the source's title first"; return }
-            s.mode = .Find
-            let q = s.query.clone()
-            fill_box(mut s, q)
-            let _ = Mac.source_set(s.open, title)
-            s.note = if Mac.send(s.quote, title, s.open) == 0 { "Sending to Inspiration" } else { "There was nothing to send" }
-            s.quote = ""
-            let _ = Mac.focus(1)
-        }
-        .Audio => {
-            let _ = Mac.play_stop()
-            s.playing = false
-            s.at = 0 - 1
-            if Mac.trash("${s.dir}/${s.audio}") == 0 {
-                let _ = Mac.audio_gone(s.audio)
-                s.dirty = true
-                keep(mut s)
-                put_head(s)
-                s.note = "The audio is in the Trash. The text is still here."
-            } else { s.note = "Can't move the audio to the Trash" }
-            s.mode = .Find
-            let _ = Mac.focus(1)
-        }
-        .Trash => {
-            let row = row_open(s) ?? 0
-            if Mac.trash("${s.dir}/${s.open}.md") == 0 {
-                s.note = "“${s.open}” is in the Trash"
-                s.dirty = false
-                s.open = ""
-                reload(mut s)
-                let next = if s.hits.len() == 0 { Option<u64>.None } else { Option<u64>.Some(s.hits[if row < s.hits.len() { row } else { s.hits.len() - 1 }]) }
-                turn_to(mut s, next)
-            } else { s.note = "Can't move “${s.open}” to the Trash" }
-            s.mode = .Find
-            s.to_box = true
-        }
-    }
-}
-
-priv fn step(mut s: State, down: bool) needs { Mac, std.sys.Fs } {
-    if s.hits.len() == 0 { return }
-    keep(mut s)
-    let to: u64 = match row_open(s) {
-        .Some(r) => if down { if r + 1 < s.hits.len() { r + 1 } else { r } } else if r > 0 { r - 1 } else { 0 }
-        .None => 0
-    }
-    let n = s.hits[to]
-    turn_to(mut s, .Some(n))
-}
-
-priv fn append_suffix(existing: str, add: str) -> str {
-    let clean = add.trim()
-    if clean.len() == 0 { return "" }
-    if existing.trim().len() == 0 { return clean.clone() }
-    if existing.ends_with("\n\n") { clean.clone() }
-    else if existing.ends_with("\n") { "\n$clean" }
-    else { "\n\n$clean" }
-}
-
-priv fn save_dictated(mut s: State, text: str) needs { Mac, std.sys.Fs } {
-    let clean = text.trim()
-    if clean.len() == 0 { return }
-    let name = "Dictated ${stamp(2)}"
-    s.dict_note = name.clone()
-    if s.rec == name {
-        let size = Mac.live_len()
-        let cur = if size > 0 {
-            let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
-            if Mac.live_get(mut raw) == size { std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => "" } } else { "" }
-        } else { "" }
-        let suffix = append_suffix(cur, clean)
-        if suffix.len() > 0 { let _ = Mac.live_add(suffix); keep_voice(mut s) }
-        return
-    }
-    if s.open == name {
-        let size = Mac.text_len()
-        let cur = if size > 0 {
-            let raw: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
-            if Mac.get_text(mut raw) == size { std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => "" } } else { "" }
-        } else { "" }
-        let suffix = append_suffix(cur, clean)
-        if suffix.len() > 0 {
-            let _ = Mac.page_append(suffix)
-            s.dirty = true
-            keep(mut s)
-        }
-        return
-    }
-    let old = ""
-    for n in s.notes { if n.name == name { old = n.text.clone(); break } }
-    let full = join_note(old, clean)
-    let _ = try { save(s.dir, name, full)?; true } catch { _ => false }
+    ensure_box_pos(mut s)
+    sync_under(mut s)
     reload(mut s)
+    turn_to(mut s, .None)
+    let raw: [u8; 1024] = [0; 1024]
+    let n = Mac.pref_get(mut raw)
+    if n > 0 { s.lib.list = read_utf8_once(raw[0..n.to_u64()], mut s.utf8_warned, mut s.note) }
+    use_list(mut s)
+    let dk = Mac.dict_pref(0)
+    let _ = Mac.key(if dk > 0 { dk.to_u32() } else { 0u32 })
 }
 
-priv fn deliver_dictated(mut s: State, text: str, now_ms: u64) needs { Mac, std.sys.Fs } {
-    let out = s.words.fix(text)
-    if Mac.dict_pref(1) == 1 { out = tidy(out) }
-    out = out.trim().clone()
-    if out.len() == 0 { return }
-    let raw: [u8; 256] = [0; 256]
-    let kind = Mac.target(mut raw)
-    let len: u64 = 0
-    while len < 256 && raw[len] != 0u8 { len += 1 }
-    let app = if len > 0 { std.text.from_utf8_slice(raw[0..len]) catch { std.Malformed { .. } => "" } } else { "" }
-    if kind >= 0 {
-        s.dict_pending = out.clone()
-        s.dict_app = app
-        let to_type = if Mac.target_joins() == 1 { " $out" } else { out }
-        if Mac.dict_type(to_type) != 0 {
-            let pending = s.dict_pending.clone()
-            s.dict_pending = ""
-            save_dictated(mut s, pending)
-            s.dict.set_kept(now_ms)
-        }
-    } else if kind == -1 {
-        save_dictated(mut s, out)
-        s.dict.set_kept(now_ms)
+/// Periodic tick: syncs theme, playback, selection, floating box, recording, dictation, and self-tests.
+priv fn on_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    s.ticks += 1
+    if !s.ready && Mac.attach() == 1 { init_ready(mut s) }
+    let dark = Mac.dark() == 1
+    if !is_look_test(s.selftest) && (dark != s.dark || s.ticks == 1) {
+        s.dark = dark
+        let _ = Mac.theme(if dark { 1 } else { 0 })
+    } else if is_look_test(s.selftest) && s.ticks == 1 {
+        s.dark = dark
+        let _ = Mac.theme(if dark { 1 } else { 0 })
+    }
+    s.reduce = Mac.reduce() == 1
+    if !is_look_test(s.selftest) {
+        s.play.at = Mac.play_at()
+        s.play.playing = Mac.play_on() == 1
+        sync_sel(mut s)
+    }
+    s.box.away = Mac.away() == 1
+    sync_box_words(mut s)
+    tick_recording(mut s)
+    s.dict.level = if s.dict.machine.stage is .Held { Mac.dict_level() } else { 0 }
+    if !(s.dict.machine.stage is .Off) {
+        let now_ms = Mac.now_ms().to_u64()
+        let acts = s.dict.machine.tick(now_ms, s.box.hover)
+        run_dict_acts(mut s, move acts, now_ms)
+    }
+    run_selftest(mut s, mut cmds)
+}
+
+/// Opens the recording mode and word-list popup menu at `(x, y)`.
+priv fn open_record_menu(s: State, x: f32, y: f32, in_box: bool) needs { Mac } {
+    let lists = word_lists_menu(s.lib.notes, s.lib.list)
+    if in_box {
+        let _ = Mac.menu_record_box(x, y, kind_num(s.rec.last_kind), lists, if s.box.out { 1 } else { 0 })
     } else {
-        save_dictated(mut s, out)
-        s.dict.set_ask(now_ms)
+        let _ = Mac.menu_record(x, y, kind_num(s.rec.last_kind), lists)
     }
 }
 
-priv fn run_dict_acts(mut s: State, move acts: Vec<DictAct>, now_ms: u64) needs { Mac, std.sys.Fs } {
-    for act in move acts {
-        match move act {
-            .Start => {
-                let _ = Mac.dict_words(s.words.terms)
-                let got = Mac.dict_start()
-                if got != 0 {
-                    let msg = if got == -2 { "The speech engine or its model is missing." } else { "Dictation is already running." }
-                    s.dict.set_trouble(msg, now_ms)
-                }
-            }
-            .Stop => { let _ = Mac.dict_stop() }
-            .Cancel => { let _ = Mac.dict_cancel(); s.dict_level = 0 }
-            .Fix { from, to } => {
-                if Mac.dict_fix(from, to) == -1 {
-                    let more = s.dict.no_exact(now_ms)
-                    run_dict_acts(mut s, move more, now_ms)
-                }
-            }
-            .Deliver { text } => deliver_dictated(mut s, text, now_ms)
-        }
-    }
-}
-
-priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
-    if name == "key down" {
-        s.box_hover = false
-        let now_ms = Mac.now_ms().to_u64()
-        let acts = s.dict.down(now_ms)
-        run_dict_acts(mut s, move acts, now_ms)
-        return
-    }
-    if name == "key up" {
-        let now_ms = Mac.now_ms().to_u64()
-        let ms = Mac.dict_ms()
-        let acts = s.dict.up(now_ms, if ms > 0 { ms.to_u64() } else { 0u64 })
-        run_dict_acts(mut s, move acts, now_ms)
-        return
-    }
-    if name == "key esc" {
-        let now_ms = Mac.now_ms().to_u64()
-        let acts = s.dict.cancel(now_ms)
-        run_dict_acts(mut s, move acts, now_ms)
-        return
-    }
-    if name.starts_with("dP ") || name.starts_with("dF ") || name.starts_with("dC ") {
-        let now_ms = Mac.now_ms().to_u64()
-        let acts = s.dict.hear(name[1..name.len()].clone(), now_ms)
-        run_dict_acts(mut s, move acts, now_ms)
-        return
-    }
-    if name == "dX" {
-        let now_ms = Mac.now_ms().to_u64()
-        let acts = s.dict.quick_end(now_ms)
-        run_dict_acts(mut s, move acts, now_ms)
-        return
-    }
-    if name == "dN" {
-        let now_ms = Mac.now_ms().to_u64()
-        let acts = s.dict.no_exact(now_ms)
-        run_dict_acts(mut s, move acts, now_ms)
-        return
-    }
-    if name.starts_with("dE ") {
-        s.dict.set_trouble(name[3..name.len()].clone(), Mac.now_ms().to_u64())
-        return
-    }
-    if name == "dT 1" {
-        let now_ms = Mac.now_ms().to_u64()
-        let app = s.dict_app.clone()
-        s.dict.set_typed(app, now_ms)
-        let pending = s.dict_pending.clone()
-        s.dict_pending = ""
-        if Mac.dict_pref(2) == 1 && pending.len() > 0 { save_dictated(mut s, pending) }
-        return
-    }
-    if name == "dT 0" {
-        let now_ms = Mac.now_ms().to_u64()
-        let pending = s.dict_pending.clone()
-        s.dict_pending = ""
-        if pending.len() > 0 { save_dictated(mut s, pending) }
-        s.dict.set_kept(now_ms)
-        return
-    }
-    if name.starts_with("P ") || name.starts_with("F ") || name.starts_with("C ") { hear_line(mut s, name); return }
-    if name.starts_with("E ") { s.note = name[2..name.len()].clone(); return }
-    if name.starts_with("sent ") { s.note = name[5..name.len()].clone(); return }
-    if name == "sel" || name.starts_with("sel ") { sync_sel(mut s); return }
-    if name.starts_with("take-") {
-        let p = split(name)
-        if p.len() == 2 { take_quote(mut s, p[0] == "take-send", if p[1] == "-1" { 0 - 1 } else { (std.num.parse_u64(p[1]) ?? 0).to_i32() }) }
-        return
-    }
-    if name.starts_with("D ") {
-        let .Some(t) = read_turn(name) else { return }
-        if s.rec.len() == 0 { return }
-        add_turn(mut s.turns, t)
-        s.known = t.to
-        if s.ended > 0 { s.ended = s.now }
-        label_ready(mut s)
-        if_done(mut s)
-        return
-    }
-    if name.starts_with("named ") {
-        for i in 6u64..name.len() {
-            if name.byte(i) != 9u8 { continue }
-            let old = name[6..i].clone()
-            let new = name[i + 1..name.len()].clone()
-            rename_voice(mut s.voices, old, new)
-            if s.speaker == old { s.speaker = new }
-            break
-        }
-        return
-    }
-    if name.starts_with("kind ") {
-        let k: u32 = if name == "kind 1" { 1 } else if name == "kind 3" { 3 } else { 2 }
-        let _ = Mac.kind_set(k)
-        s.last_kind = kind_of(k.to_i32())
-        put_head(s)
-        return
-    }
-    if name.starts_with("words ") {
-        s.list = name[6..name.len()].clone()
-        let _ = Mac.pref_set(s.list)
-        use_list(mut s)
-        return
-    }
-    if name.starts_with("hear ") {
-        let parts = split(name)
-        if parts.len() == 3 { hear_from(mut s, (std.num.parse_u64(parts[1]) ?? 0).to_f32(), parts[2].clone()) }
-        return
-    }
-    match name {
-        "torn" => { s.out = true; s.dragging_box = true; s.box_has_pos = true; s.landing = false; sync_under(mut s) }
-        "carried" => { s.dragging_box = true; s.landing = box_over_landing(s, Mac.box_x(), Mac.box_y()) }
-        "dropped" => {
-            s.dragging_box = false
-            s.box_x = Mac.box_x()
-            // The place kept is that of the controls, not of the words above or below them.
-            s.box_y = Mac.box_y() + if s.box_grow_down { s.box_h - BOX_H_CLOSED } else { 0.0 }
-            if s.out && box_over_landing(s, Mac.box_x(), Mac.box_y()) { s.out = false }
-            s.landing = false
-            save_box_pref(s)
-            sync_under(mut s)
-        }
-        "put-back" => { s.out = false; s.landing = false; s.dragging_box = false; save_box_pref(s); sync_under(mut s) }
-        "X" => end_voice(mut s)
-        "N" => { settle_all(mut s); if_done(mut s) }
-        "M" => if s.rec.len() > 0 { s.known = 1000000000000; label_ready(mut s); keep_voice(mut s); if_done(mut s) }
-        "edit" => { s.dirty = true; s.lights = Mac.light_count() }
-        "light" => { let _ = Mac.light(if Mac.sel() == 2 { 0 } else { 1 }); sync_sel(mut s) }
-        "words" => { s.list = ""; let _ = Mac.pref_set(""); use_list(mut s) }
-        "open-list" => if s.list.len() > 0 {
-            keep(mut s)
-            for i in 0u64..s.notes.len() { if s.notes[i].name == s.list { turn_to(mut s, .Some(i)); break } }
-        }
-        "quit" => { s.want_quit = true }
-        "lights" => { let _ = Mac.lights_show() }
-        "more" => { let _ = Mac.menu_more(0.0, 0.0, if s.audio.len() > 0 { 1 } else { 0 }) }
-        "drop-audio" => if s.audio.len() > 0 { keep(mut s); s.mode = .Audio; s.to_box = true }
-        "tray-toggle" => if s.recording { let _ = Mac.rec_stop(); s.recording = false; put_head(s) } else { let k = s.last_kind; record(mut s, k) }
-        "tray-catch" => catch_now(mut s)
-        "tray-box" => if s.out { s.out = false; s.box = false; save_box_pref(s); sync_under(mut s) } else { s.box = !s.box }
-        "moved" => s.away = Mac.away() == 1
-        "front" => { keep(mut s); reload(mut s) }
-        "find" => { keep(mut s); s.mode = .Find; let q = s.query.clone(); fill_box(mut s, q); s.to_box = true }
-        "rename" => if s.open.len() > 0 { keep(mut s); s.mode = .Rename; let name = s.open.clone(); fill_box(mut s, name); s.to_box = true }
-        "trash" => if s.open.len() > 0 && s.open == s.rec { s.note = "Stop recording before you delete this note" } else if s.open.len() > 0 { keep(mut s); s.mode = .Trash; s.to_box = true }
-        "next" => step(mut s, true)
-        "back" => step(mut s, false)
-        _ => {}
-    }
-}
-
+/// Top-level message handler dispatching each UI message to its owning feature.
 fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
     s.now = Mac.now()
     match move msg {
-        .Wake => {
-            let raw: [u8; 8192] = [0; 8192]
-            let was = s.dirty
-            while true {
-                let n = Mac.next_event(mut raw)
-                if n == -1 { break }
-                if n < 0 { continue }
-                let name = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "" }
-                mac_event(mut s, name)
-            }
-            if s.dirty && !was { cmds.after(std.time.millis(500), .Save) }
-        }
-        .Tick => {
-            s.ticks += 1
-            if !s.ready && Mac.attach() == 1 {
-                s.ready = true
-                let _ = Mac.layout(TOP_H)
-                let _ = Mac.under(88.0)
-                s.last_kind = kind_of(Mac.kind_get())
-                s.reduce = Mac.reduce() == 1
-                let bits = Mac.box_pref_get()
-                s.out = (bits & 1) != 0
-                s.words_pinned = (bits & 2) != 0
-                if (bits & 4) != 0 {
-                    s.box_x = Mac.box_pref_x()
-                    s.box_y = Mac.box_pref_y()
-                    s.box_has_pos = true
-                }
-                ensure_box_pos(mut s)
-                sync_under(mut s)
-                reload(mut s)
-                turn_to(mut s, .None)
-                let raw: [u8; 1024] = [0; 1024]
-                let n = Mac.pref_get(mut raw)
-                if n > 0 { s.list = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "" } }
-                use_list(mut s)
-                let dk = Mac.dict_pref(0)
-                let _ = Mac.key(if dk > 0 { dk.to_u32() } else { 0u32 })
-            }
-            let dark = Mac.dark() == 1
-            if !s.look && (dark != s.dark || s.ticks == 1) { s.dark = dark; let _ = Mac.theme(if dark { 1 } else { 0 }) }
-            else if s.look && s.ticks == 1 { s.dark = dark; let _ = Mac.theme(if dark { 1 } else { 0 }) }
-            s.reduce = Mac.reduce() == 1
-            if !s.look {
-                s.at = Mac.play_at()
-                s.playing = Mac.play_on() == 1
-                sync_sel(mut s)
-            }
-            s.away = Mac.away() == 1
-            sync_box_words(mut s)
-            s.lights = Mac.light_count()
-            if s.ended > 0 && s.now > s.ended + 20 { finish(mut s) }
-            if s.recording && !s.look {
-                s.seconds = Mac.rec_seconds().to_u64()
-                s.level = Mac.rec_level()
-                if s.seconds > 5 && Mac.rec_heard() == 0 { s.note = "Only silence so far. Play something, or check BloodBook in System Settings, Privacy & Security." }
-                else if s.note.starts_with("Only silence") { s.note = "" }
-            }
-            if s.dict.stage is .Held { s.dict_level = Mac.dict_level() } else { s.dict_level = 0 }
-            if !(s.dict.stage is .Off) {
-                let now_ms = Mac.now_ms().to_u64()
-                let acts = s.dict.tick(now_ms, s.box_hover)
-                run_dict_acts(mut s, move acts, now_ms)
-            }
-            if s.dictate { play_dictate(mut s, mut cmds) } else if s.marks { play_marks(mut s, mut cmds) } else if s.names { play_names(mut s, mut cmds) } else if s.who { play_who(mut s, mut cmds) } else if s.look { play_look(mut s, mut cmds) } else if s.voice { play_voice(mut s, mut cmds) } else if s.script { play(mut s, mut cmds) }
-        }
+        .Wake => drain_events(mut s, mut cmds)
+        .Tick => on_tick(mut s, mut cmds)
         .Save => keep(mut s)
-        .Box(change) => {
-            let _ = s.field.apply_change(change)
-            let q = s.field.value.clone()
-            if s.mode is .Rename { s.note = "" }
-            if s.mode is .Find && q != s.query {
-                keep(mut s)
-                s.query = move q
-                s.note = ""
-                s.hover = 0 - 1
-                search(mut s)
-                let pick = best(s.notes, s.hits, s.query)
-                turn_to(mut s, pick)
-            }
-        }
+        .Box(change) => on_box_change(mut s, move change)
         .Query(_) => {}
         .Record(kind) => record(mut s, kind)
-        .MenuRecord { x, y, in_box } => {
-            let lists = word_lists_menu(s.notes, s.list)
-            if in_box {
-                let _ = Mac.menu_record_box(x, y, kind_num(s.last_kind), lists, if s.out { 1 } else { 0 })
-            } else {
-                let _ = Mac.menu_record(x, y, kind_num(s.last_kind), lists)
-            }
-        }
-        .Light(on) => { let _ = Mac.light(if on { 1 } else { 0 }); sync_sel(mut s); s.lights = Mac.light_count() }
-        .Lights => { let _ = Mac.lights_show() }
+        .MenuRecord { x, y, in_box } => open_record_menu(s, x, y, in_box)
+        .Stop => stop_recording(mut s)
+        .Light(on) => set_light(mut s, on)
         .Take { send, which } => take_quote(mut s, send, which)
         .Catch => catch_now(mut s)
-        .ShowBox(on) => s.box = on
-        .HideBox => {
-            if s.out {
-                s.out = false
-                s.landing = false
-                s.dragging_box = false
-                if s.away { s.box = false }
-                save_box_pref(s)
-                sync_under(mut s)
-            } else {
-                s.box = false
-            }
-        }
-        .PutBack => {
-            s.out = false
-            s.landing = false
-            s.dragging_box = false
-            save_box_pref(s)
-            sync_under(mut s)
-        }
-        .TogglePinWords => {
-            s.words_pinned = !s.words_pinned
-            if !s.words_pinned {
-                s.words_hover_open = false
-                s.suppress_hover = true
-            }
-            save_box_pref(s)
-            sync_box_words(mut s)
-        }
-        .BoxHover(over) => {
-            let now_ms = Mac.now_ms().to_u64()
-            if over {
-                if !s.box_hover {
-                    s.box_hover = true
-                    s.hover_since_ms = now_ms
-                    if s.recording && !s.words_pinned && !s.suppress_hover {
-                        cmds.after(std.time.millis(BOX_WORDS_OPEN_MS.to_i64()), .BoxHoverCheck)
-                    }
-                }
-            } else {
-                s.box_hover = false
-                s.suppress_hover = false
-                s.left_since_ms = now_ms
-                if s.cursor_hand { s.cursor_hand = false; let _ = Mac.cursor(0) }
-                if s.words_hover_open && !s.words_pinned {
-                    cmds.after(std.time.millis(BOX_WORDS_CLOSE_MS.to_i64()), .BoxHoverCheck)
-                }
-            }
-            sync_box_words(mut s)
-        }
+        .HideBox => on_hide_box(mut s)
+        .PutBack => on_box_put_back(mut s)
+        .TogglePinWords => on_toggle_pin_words(mut s)
+        .BoxHover(over) => on_box_hover(mut s, over, mut cmds)
         .BoxHoverCheck => sync_box_words(mut s)
-        .CursorHand(on) => {
-            if on != s.cursor_hand {
-                s.cursor_hand = on
-                let _ = Mac.cursor(if on { 1 } else { 0 })
-            }
-        }
-        .DictUndo => {
-            let _ = Mac.dict_untype()
-            s.dict.dismiss()
-        }
-        .DictOpen => {
-            let want = if s.dict_note.len() > 0 { s.dict_note.clone() } else { "Dictated ${stamp(2)}" }
-            keep(mut s)
-            s.mode = .Find
-            for i in 0u64..s.notes.len() { if s.notes[i].name == want { turn_to(mut s, .Some(i)); break } }
-            s.dict.dismiss()
-            let _ = Mac.front()
-        }
-        .DictAllow => {
-            let _ = Mac.allow_typing()
-            s.dict.dismiss()
-        }
-        .DictOk => s.dict.dismiss()
-        .Stop => if s.recording { let _ = Mac.rec_stop(); s.recording = false; put_head(s) }
-        .Play => if s.audio.len() > 0 { if s.at >= 0 { let _ = Mac.play_pause() } else { let f = s.audio.clone(); hear_from(mut s, 0.0, f) }; s.playing = Mac.play_on() == 1; s.at = Mac.play_at() }
-        .PlayStop => { let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
-        .Seek(ratio) => if s.audio.len() > 0 && s.sound_len > 0 {
-            let sec = ui.clamp01(ratio) * s.sound_len.to_f32()
-            let f = s.audio.clone()
-            hear_from(mut s, sec, f)
-            s.at = sec.to_i32()
-            s.playing = Mac.play_on() == 1
-        }
+        .CursorHand(on) => on_cursor_hand(mut s, on)
+        .DictUndo => { let _ = Mac.dict_untype(); s.dict.machine.dismiss() }
+        .DictOpen => on_dict_open(mut s)
+        .DictAllow => { let _ = Mac.allow_typing(); s.dict.machine.dismiss() }
+        .DictOk => s.dict.machine.dismiss()
+        .Play => toggle_play(mut s)
+        .PlayStop => stop_play(mut s)
+        .Seek(ratio) => seek_play(mut s, ratio)
         .Enter => enter(mut s)
-        .Escape => {
-            s.note = ""
-            if !s.recording && (s.playing || s.at >= 0) {
-                let _ = Mac.play_stop()
-                s.playing = false
-                s.at = 0 - 1
-            } else {
-                if s.mode is .Find { keep(mut s); s.query = ""; search(mut s); turn_to(mut s, .None) }
-                s.mode = .Find
-                let q = s.query.clone()
-                fill_box(mut s, q)
-                s.to_box = true
-            }
-        }
-        .Rename => mac_event(mut s, "rename")
-        .Trash => mac_event(mut s, "trash")
+        .Escape => escape(mut s)
+        .Rename => start_rename(mut s)
+        .Trash => start_trash(mut s)
         .Up => step(mut s, false)
         .Down => step(mut s, true)
-        .Pick(n) => { keep(mut s); s.mode = .Find; if n < s.notes.len() { turn_to(mut s, .Some(n)) } }
-        .Open(n) => { if n < s.notes.len() { turn_to(mut s, .Some(n)); let _ = Mac.focus(1) } }
-        .Hover(r) => { s.hover = r }
-        .Wheel(dy) => {
-            s.slide += dy
-            while s.slide >= ROW { s.slide -= ROW; if s.first + ROWS < s.hits.len() { s.first += 1 } }
-            while s.slide <= 0.0 - ROW { s.slide += ROW; if s.first > 0 { s.first -= 1 } }
-        }
+        .Open(n) => { if n < s.lib.notes.len() { turn_to(mut s, .Some(n)); let _ = Mac.focus(1) } }
+        .Hover(r) => { s.lib.hover = r }
+        .Wheel(dy) => scroll_list(mut s, dy)
         .Noop => {}
     }
     sync_tray(mut s)
-    if s.want_quit {
-        s.want_quit = false
-        cmds.quit()
-        return
-    }
-    if s.ready {
-        let playing = !s.recording && s.rec.len() == 0 && (s.playing || s.at >= 0)
-        let (from, to) = scrub_span(playing, s.sound_len > 0)
-        let dictating = !(s.dict.stage is .Off)
-        if dictating {
-            let dbw = dict_box_width(s.dict.stage)
-            let dbh = dict_box_height(s.dict.stage)
-            if s.out && s.box_has_pos {
-                let normal_bw = current_box_w(s)
-                let cx = s.box_x + normal_bw * 0.5
-                s.dict_x = cx - dbw * 0.5
-                let top = Mac.screen_top(cx, s.box_y + 24.0)
-                let gd = box_grow_down(s.box_y, dbh, top)
-                s.dict_y = box_origin_y(s.box_y, dbh, gd)
-            } else {
-                s.dict_x = Mac.default_box_x(dbw)
-                s.dict_y = Mac.default_box_y()
-            }
-        }
-        let _ = Mac.grab(0, if capsule_visible(s.out) { capsule_width(s.recording, s.kind is .Speak, !s.recording && s.rec.len() > 0, playing, s.audio.len() > 0) } else { 0.0 }, from, to)
-        let _ = Mac.grab(1, if dictating { 0.0 } else { current_box_w(s) }, from, to)
-    }
+    if s.want_quit { s.want_quit = false; cmds.quit(); return }
+    if s.ready { sync_grab(mut s) }
     if s.to_box && s.ready {
         s.to_box = false
         let _ = Mac.focus(0)
@@ -1218,6 +332,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
     }
 }
 
+/// Declares the main window, floating panel, bridge fd, and tick cadence to the UI runner.
 priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     let motion = if s.reduce { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
     sh.window_with(.Page, "BloodBook", ui.app.WindowSpec {
@@ -1225,14 +340,14 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         theme: if s.dark { .Dark } else { .Light }
         motion
     })
-    let dictating = !(s.dict.stage is .Off)
-    let bw = if dictating { dict_box_width(s.dict.stage) } else { current_box_w(s) }
-    let bh = if dictating { dict_box_height(s.dict.stage) } else { s.box_h }
-    let vis = if dictating { true } else { box_visible(s.out, s.box, s.recording, s.kind is .Speak, s.away) }
+    let dictating = !(s.dict.machine.stage is .Off)
+    let bw = if dictating { dict_box_width(s.dict.machine.stage) } else { current_box_w(s) }
+    let bh = if dictating { dict_box_height(s.dict.machine.stage) } else { s.box.height }
+    let vis = if dictating { true } else { box_visible(s.box.out, s.box.wanted, s.rec.active, s.rec.kind is .Speak, s.box.away) }
     let box_orig: Option<ui.app.Point> = if dictating {
-        .Some(ui.app.Point { x: s.dict_x, y: s.dict_y })
-    } else if !s.dragging_box && s.box_has_pos {
-        .Some(ui.app.Point { x: s.box_x, y: box_origin_y(s.box_y, s.box_h, s.box_grow_down) })
+        .Some(ui.app.Point { x: s.dict.x, y: s.dict.y })
+    } else if !s.box.dragging && s.box.has_pos {
+        .Some(ui.app.Point { x: s.box.x, y: box_origin_y(s.box.y, s.box.height, s.box.grow_down) })
     } else {
         .None
     }
@@ -1243,450 +358,42 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     })
     sh.on_close(.HideBox)
     sh.fd(s.fd, .Wake)
-    let anim = !dictating && s.box_h != s.box_h_to
-    sh.every("tick", std.time.millis(if anim { 16 } else if !s.ready || s.script || s.recording || dictating { 100 } else { 1000 }), .Tick)
+    let anim = !dictating && s.box.height != s.box.height_to
+    let cadence = if anim { 16 } else if !s.ready || !(s.selftest is .Off) || s.rec.active || dictating { 100 } else { 1000 }
+    sh.every("tick", std.time.millis(cadence), .Tick)
 }
 
-priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
-    if w is .Box { draw_box(s, mut v); return }
-    let l = Look.of(s.dark)
-    let root = v.style(ui.Style { bg: .Some(l.page) })
-    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.col("base", ui.Box { h: .Fill }) { mut v =>
-            let strip = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets { left: 80.0, right: 80.0, top: 10.0, bottom: 0.0 } })
-            v.text_box("strip", s.note, .Fill, .Fixed { pt: STRIP }, strip)
-            let top = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 10.0 } })
-            v.row("top", ui.Box { h: .Fixed { pt: BOX }, align: .Center, style: top }) { mut v =>
-                let search_bg = v.style(ui.Style { bg: .Some(l.hov), radius: 8.0, pad: ui.Insets.xy(12.0, 0.0) })
-                v.row("search", ui.Box { h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: search_bg }) { mut v =>
-                    v.icon("glass", "magnifyingglass", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, tint: .Color { color: l.mute } })
-                    let has_val = match s.mode { .Audio | .Trash => false, _ => s.field.value.len() > 0 }
-                    let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if has_val { l.ink } else { l.mute }), caret_ink: .Some(l.ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(0.0, 7.0) })
-                    let spec = ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: look }
-                    match s.mode {
-                        .Find => v.text_field("box", "Find or start a note", s.field, spec, { move c => Msg.Box(move c) })
-                        .Rename => v.text_field("box", "New name", s.field, spec, { move c => Msg.Box(move c) })
-                        .Send => v.text_field("box", "Title of the podcast, book or article", s.field, spec, { move c => Msg.Box(move c) })
-                        .Audio => v.field("box", "Return deletes the audio and keeps the text. Esc keeps both.", "", spec, { move q => Msg.Query(move q) })
-                        .Trash => v.field("box", "Return moves “${s.open}” to the Trash. Esc keeps it.", "", spec, { move q => Msg.Query(move q) })
-                    }
-                    if s.mode is .Find {
-                        let cnt = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-                        v.text("count", count_label(s.notes.len(), s.hits.len(), s.query.trim().len() > 0), cnt)
-                    }
-                }
-            }
-            let list_pad = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), clip_children: true })
-            let vis_end = if s.first + ROWS < s.hits.len() { s.first + ROWS } else { s.hits.len() }
-            let vis_count = if vis_end > s.first { vis_end - s.first } else { 0u64 }
-            v.stack("lists", ui.Box { h: .Fixed { pt: ROW * ROWS.to_f32() }, style: list_pad }) { mut v =>
-                let open_vis: i64 = match row_open(s) {
-                    .Some(at) => if at >= s.first && at < vis_end { (at - s.first).to_i64() } else { 0 - 1 }
-                    .None => 0 - 1
-                }
-                if open_vis >= 0 {
-                    let y = v.spring("pick", open_vis.to_f32() * ROW, SLIDE)
-                    v.col("under_sel", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: y, bottom: 0.0 } }) { mut v =>
-                        v.rect("glide", ui.Box { h: .Fixed { pt: ROW }, style: v.style(ui.Style { bg: .Some(l.on), radius: 6.0 }) })
-                    }
-                }
-                let hov_show = s.hover >= 0 && s.hover.to_u64() < vis_count && s.hover != open_vis
-                let hov_y = v.spring("hov_y", if s.hover >= 0 { s.hover.to_f32() * ROW } else { 0.0 }, FAST)
-                let hov_a = v.spring("hov_a", if hov_show { 1.0 } else { 0.0 }, FAST)
-                if hov_a > 0.01 {
-                    v.col("under_hov", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: hov_y, bottom: 0.0 } }) { mut v =>
-                        v.rect("hov_bar", ui.Box { h: .Fixed { pt: ROW }, style: v.style(ui.Style { bg: .Some(l.hov), radius: 6.0, opacity: hov_a }) })
-                    }
-                }
-                v.col("list", ui.Box { h: .Fill }) { mut v =>
-                    let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(12.0, 0.0), clip_children: true })
-                    let name_st = v.style(ui.Style { color: .Some(l.ink), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
-                    let some_st = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.sized(13.0, ui.FACE_REGULAR), clip_children: true })
-                    let age_st = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-                    for i in s.first..vis_end {
-                        let n = s.hits[i]
-                        v.row_ix(i, ui.Box { h: .Fixed { pt: ROW }, gap: 10.0, align: .Center, style: row_st }) { mut v =>
-                            v.on_click(.Open(n))
-                            v.text_box("name", preview(s.notes[n].name, 48), .Hug, .Fixed { pt: 18.0 }, name_st)
-                            v.text_box("some", row_preview(s.notes[n].text, 120), .Fill, .Fixed { pt: 18.0 }, some_st)
-                            v.text_box("age", when(s.notes[n].modified, s.now), .Fixed { pt: 36.0 }, .Fixed { pt: 18.0 }, age_st)
-                        }
-                    }
-                    if s.hits.len() == 0 {
-                        let none = v.style(ui.Style { color: .Some(l.mute), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(12.0, 4.0) })
-                        v.text("none", if s.query.len() > 0 { "Press Return to start “${s.query}”" } else { "No notes yet. Type a title and press Return." }, none)
-                    }
-                }
-                if s.first + ROWS < s.hits.len() {
-                    v.col("fade", ui.Box { h: .Fill, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
-                        v.rect("shade", ui.Box { h: .Fixed { pt: 34.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false, gradient: .Some(ui.Gradient { from: l.page.with_alpha(0.0), to: l.page, vertical: true }) }) })
-                    }
-                }
-            }
-            v.on_input({ move e => match e.kind {
-                .Wheel { dy, .. } => .Send(Msg.Wheel(dy))
-                .Move => {
-                    let r = (e.y / ROW).to_i64()
-                    let want = if r >= 0 && r.to_u64() < vis_count { r } else { 0 - 1 }
-                    if want != s.hover { .Send(Msg.Hover(want)) } else { .Pass }
-                }
-                .Leave => if s.hover != (0 - 1) { .Send(Msg.Hover(0 - 1)) } else { .Pass }
-                _ => .Pass
-            } })
-            v.spacer("list_gap", .Fill, .Fixed { pt: LIST_GAP })
-            let rule = v.style(ui.Style { bg: .Some(l.line) })
-            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
-        }
-        draw_selection_bar(s, l, mut v)
-        draw_capsule(s, l, mut v)
-        v.key(.Enter, ui.Mods {}, .Enter)
-        v.key(.Escape, ui.Mods {}, .Escape)
-        v.key(.Up, ui.Mods {}, .Up)
-        v.key(.Down, ui.Mods {}, .Down)
-        // The same shortcuts the page has, for when the box has the keyboard.
-        let cmd = ui.Mods { cmd: true }
-        v.key(.Char { ch: 'j' }, cmd, .Down)
-        v.key(.Char { ch: 'k' }, cmd, .Up)
-        if s.open.len() > 0 {
-            v.key(.Char { ch: 'r' }, cmd, .Rename)
-            v.key(.Backspace, cmd, .Trash)
-        }
-    }
-}
-
-/// The dictate self-test: exercises hold/release, typed, undo, kept, esc, short press, today's note, and Ask.
-priv fn play_dictate(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
-    match s.ticks {
-        8 => { let _ = Mac.probe("dictate-into", "1 Mail"); let _ = Mac.probe("event", "key down") }
-        40 => {
-            let _ = Mac.probe("say", "HELD stage=${s.dict.stage is .Held} settled=${s.dict.settled_words()} | live=${s.dict.live_words()}")
-            let _ = Mac.probe("photo-box", "SHOT dict_held")
-        }
-        49 => { let _ = Mac.probe("event", "key up") }
-        80 => {
-            let app = match s.dict.stage { .Typed { app } => app.clone(), _ => "" }
-            let _ = Mac.probe("say", "TYPED stage=${s.dict.stage is .Typed { .. }} app=$app")
-            let _ = Mac.probe("photo-box", "SHOT dict_typed")
-        }
-        88 => {
-            let _ = Mac.dict_untype()
-            s.dict.dismiss()
-            let _ = Mac.probe("say", "UNDO off=${s.dict.stage is .Off}")
-        }
-        92 => { let _ = Mac.probe("dictate-into", "-1 Preview"); let _ = Mac.probe("event", "key down") }
-        115 => { let _ = Mac.probe("event", "key up") }
-        147 => {
-            let _ = Mac.probe("say", "KEPT stage=${s.dict.stage is .Kept}")
-            let _ = Mac.probe("photo-box", "SHOT dict_kept")
-        }
-        160 => { let _ = Mac.probe("event", "key down") }
-        166 => { let _ = Mac.probe("event", "key esc") }
-        168 => { let _ = Mac.probe("say", "ESC off=${s.dict.stage is .Off}") }
-        170 => { let _ = Mac.probe("event", "key down") }
-        171 => { let _ = Mac.probe("event", "key up") }
-        173 => { let _ = Mac.probe("say", "SHORT off=${s.dict.stage is .Off}") }
-        175 => {
-            let today = "Dictated ${stamp(2)}"
-            let body = ""
-            for n in s.notes { if n.name == today { body = n.text.clone(); break } }
-            let flat = ""
-            for line in std.text.lines(body) {
-                if flat.len() > 0 { flat.push("⏎") }
-                flat.push(line)
-            }
-            let _ = Mac.probe("say", "TODAY name=$today body=$flat")
-        }
-        177 => {
-            let _ = Mac.probe("dictate-into", "-2 Mail")
-            deliver_dictated(mut s, "Can we see the barn before four?", Mac.now_ms().to_u64())
-        }
-        179 => {
-            let _ = Mac.probe("say", "ASK stage=${s.dict.stage is .Ask}")
-            let _ = Mac.probe("photo-box", "SHOT dict_ask")
-        }
-        191 => { s.dict.dismiss(); cmds.quit() }
-        _ => {}
-    }
-}
-
-/// The self-test: types into the real window and prints what is on the page. Uses BLOODBOOK_DIR only.
-priv fn say(s: State, what: str) needs { Mac } {
-    let _ = Mac.probe("state", "$what | query=${s.query} open=${s.open} hits=${s.hits.len()} | ${s.note}")
-}
-
-/// The voice self-test. BLOODBOOK_TEST_WAV stands in for the microphone and the Mac's sound.
-/// The speaker self-test: listens, then renames.
-priv fn play_who(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
-    match s.ticks {
-        8 => record(mut s, if s.calls { .Call } else { .Listen })
-        150 | 249 | 350 | 450 | 559 => say(s, "at ${s.seconds} s, voices known to ${s.known / 1000} s, ${s.live.past.len()} uncorrected, ${s.owed.len()} unlabeled")
-        250 => { let _ = Mac.probe("name-everywhere", "Speaker 1>First Person") }
-        300 => { catch_now(mut s); say(s, "caught") }
-        560 => { let _ = Mac.rec_stop(); s.recording = false }
-        600 => say(s, "finished rec=${s.rec}")
-        601 => { let _ = Mac.probe("name-by-typing", "Speaker 2") }
-        610 => { let _ = Mac.probe("type", "Ann") }
-        625 => { let _ = Mac.probe("key", "return") }
-        635 => say(s, "named by typing")
-        636 => { let _ = Mac.probe("name-passage", "Ann>First Person") }
-        640 => say(s, "one passage changed")
-        641 => { let _ = Mac.probe("name-by-typing", "First Person") }
-        660 => cmds.quit()
-        _ => {}
-    }
-}
-
-/// The highlight self-test, on a note called Talk. Sending goes to a stand-in for Notion on this Mac.
-priv fn play_marks(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
-    match s.ticks {
-        8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } } }
-        9 => { let _ = Mac.probe("select-between", "keep the neg>shape comes") }
-        10 => { say(s, "sel=${Mac.sel()}"); mac_event(mut s, "light"); say(s, "one") }
-        11 => { let _ = Mac.probe("select-between", "from and you>first"); mac_event(mut s, "light"); say(s, "joined") }
-        12 => { let _ = Mac.probe("select-between", "does everything?>Not everything"); mac_event(mut s, "light"); say(s, "two people, ${Mac.light_count()} highlights") }
-        13 => { take_quote(mut s, false, 0); take_quote(mut s, false, 1); let _ = Mac.probe("copy-between", "Bring>first") }
-        14 => { let _ = Mac.lights_show() }
-        24 => { let _ = Mac.probe("unselect", "") }
-        25 => take_quote(mut s, true, 0)
-        27 => say(s, "asking: ${s.field.value} | ${s.note}")
-        28 => { let _ = Mac.probe("type", "young men") }
-        32 => { let _ = Mac.probe("key", "return") }
-        38 => { say(s, "sent: ${s.note}"); take_quote(mut s, true, 1); s.field.set("A New Source"); enter(mut s) }
-        43 => { say(s, "sent: ${s.note}"); take_quote(mut s, true, 1); s.field.set("How To"); enter(mut s) }
-        48 => { say(s, "sent: ${s.note}"); let _ = Mac.probe("cursor-after", "neg close"); let _ = Mac.light(0); say(s, "cleared, ${Mac.light_count()} left") }
-        52 => cmds.quit()
-        _ => {}
-    }
-}
-
-/// Shows the window's states one after another, for photographs. try.sh takes them.
-priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
-    // `selftest drag` goes from the first picture straight to dragging.
-    if s.drag && s.ticks == 20 { s.ticks = 205 }
-    // `selftest desk` tries the menus, the bar of a recording and hovering.
-    if s.desk && s.ticks == 20 { s.ticks = 418 }
-    match s.ticks {
-        8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } }; say(s, "SHOT ready") }
-        26 => { s.hover = 2; say(s, "SHOT hover") }
-        44 => { s.hover = 0 - 1; let _ = Mac.probe("select-between", "keep the neg>shape comes"); s.sel = 1; s.sel_x = 250; s.sel_y = 435; say(s, "SHOT selected") }
-        62 => { s.sel = 0; s.sel_x = 0 - 1; s.sel_y = 0 - 1; let _ = Mac.lights_show(); say(s, "SHOT highlights") }
-        80 => { let _ = Mac.probe("unselect", ""); step(mut s, true); say(s, "SHOT written") }
-        98 => {
-            s.query = "the"
-            s.field.set("the")
-            search(mut s)
-            turn_to(mut s, best(s.notes, s.hits, s.query))
-            say(s, "SHOT search")
-        }
-        116 => {
-            s.query = ""
-            s.field.set("")
-            search(mut s)
-            let name = free_name(s.notes, "Lens test ideas")
-            let _ = try { save(s.dir, name, "")?; true } catch { _ => false }
-            s.open = name.clone()
-            reload(mut s)
-            let _ = Mac.set_text("", 1)
-            put_head(s)
-            say(s, "SHOT empty")
-        }
-        134 => {
-            for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } }
-            s.playing = true
-            s.at = 65
-            s.sound_len = 840
-            say(s, "SHOT playing")
-        }
-        152 => { s.playing = false; s.at = 0 - 1; s.recording = true; s.kind = .Listen; s.seconds = 76; s.level = 55; say(s, "SHOT listening") }
-        170 => { s.kind = .Speak; s.seconds = 12; s.level = 45; say(s, "SHOT speaking") }
-        188 => { s.recording = false; s.playing = true; s.at = 65; s.sound_len = 840; s.dark = false; let _ = Mac.theme(0); say(s, "SHOT playing_light") }
-        206 => { s.playing = false; s.at = 0 - 1; s.dark = true; let _ = Mac.theme(1) }
-        // Drags the capsule out by its Listen button, which must not start listening, then puts it back and takes it out again.
-        210 => { let _ = Mac.probe("mouse", "down 390,676") }
-        212 => { let _ = Mac.probe("mouse", "move 420,640") }
-        213 => { let _ = Mac.probe("mouse", "move 700,500") }
-        216 => { let _ = Mac.probe("mouse", "up 700,500") }
-        219 => { let _ = Mac.probe("say", "OUT out=${s.out} listening=${s.recording} box=${Mac.box_x().to_i64()},${Mac.box_y().to_i64()} page=${Mac.page_x().to_i64()},${Mac.page_y().to_i64()}"); let _ = Mac.probe("photo-box", "SHOT out_idle") }
-        232 => { let _ = Mac.probe("mouse-on-box", "down 100,24") }
-        234 => { let _ = Mac.probe("mouse-on-box", "move ${Mac.page_x() + 380.0 - Mac.box_x()},${48.0 - (Mac.page_y() + 60.0 - Mac.box_y())}") }
-        236 => { let _ = Mac.probe("say", "OVER landing=${s.landing} out=${s.out}") }
-        237 => { let _ = Mac.probe("mouse-on-box", "up 100,24") }
-        240 => { let _ = Mac.probe("say", "BACK out=${s.out}") }
-        242 => { let _ = Mac.probe("mouse", "down 280,676") }
-        243 => { let _ = Mac.probe("mouse", "up 280,676") }
-        245 => { let _ = Mac.probe("say", "CLICK playing=${s.playing} out=${s.out}"); let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
-        246 => { let _ = Mac.probe("mouse", "down 390,676") }
-        247 => { let _ = Mac.probe("mouse", "move 600,300") }
-        248 => { let _ = Mac.probe("mouse", "up 600,300") }
-        250 => {
-            s.recording = true
-            s.kind = .Listen
-            s.seconds = 76
-            s.level = 55
-            s.words_pinned = false
-            s.settled_line = "It is the primary source, and the lamp only helps."
-            s.live_line = "Right, and if the lamp starts to"
-            sync_box_words(mut s)
-        }
-        258 => { let _ = Mac.probe("photo-box", "SHOT out_listening_closed") }
-        276 => {
-            s.words_pinned = true
-            sync_box_words(mut s)
-        }
-        304 => { let _ = Mac.probe("photo-box", "SHOT out_listening_pinned") }
-        322 => {
-            s.recording = false
-            s.words_pinned = false
-            s.dragging_box = true
-            s.landing = true
-            sync_box_words(mut s)
-        }
-        345 => { say(s, "SHOT landing") }
-        420 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } } }
-        424 => { s.playing = false; s.at = 0; s.sound_len = 840 }
-        426 => { let _ = Mac.probe("mouse", "down 220,676"); let _ = Mac.probe("mouse", "move 300,676"); let _ = Mac.probe("mouse", "move 330,676"); let _ = Mac.probe("mouse", "up 330,676") }
-        429 => { let _ = Mac.probe("say", "BAR at=${s.at} of ${s.sound_len} out=${s.out}"); let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
-        431 => { let _ = Mac.probe("menu", "") }
-        432 => { let _ = Mac.probe("menu", "Rename") }
-        435 => { let _ = Mac.probe("say", "RENAME mode=${s.mode is .Rename} box=${s.field.value}"); let _ = Mac.probe("key", "escape") }
-        438 => { let _ = Mac.probe("menu", "Move to Trash") }
-        441 => { let _ = Mac.probe("say", "TRASH asks=${s.mode is .Trash}"); let _ = Mac.probe("key", "escape") }
-        444 => { let _ = Mac.probe("menu", "Delete audio") }
-        447 => { let _ = Mac.probe("say", "AUDIO asks=${s.mode is .Audio} still=${s.audio.len() > 0}"); let _ = Mac.probe("key", "escape") }
-        450 => { s.recording = true; s.kind = .Listen; s.seconds = 5; s.out = true; s.settled_line = "Words to see on hover."; ensure_box_pos(mut s) }
-        454 => { let _ = Mac.probe("say", "HOVER before=${s.box_h.to_i64()}"); let _ = Mac.probe("mouse-on-box", "over 200,24") }
-        490 => { let _ = Mac.probe("say", "HOVER open=${s.box_h.to_i64()}"); let _ = Mac.probe("mouse-on-box", "over -1,-1") }
-        530 => { let _ = Mac.probe("say", "HOVER left=${s.box_h.to_i64()}"); let _ = Mac.probe("menu", "") }
-        532 => { let _ = Mac.probe("mouse-on-box", "down 303,${s.box_h - 24.0}"); let _ = Mac.probe("mouse-on-box", "up 303,${s.box_h - 24.0}") }
-        570 => { let _ = Mac.probe("say", "CARET pinned=${s.words_pinned} open=${s.box_h.to_i64()}"); let _ = Mac.probe("mouse-on-box", "down 303,${s.box_h - 24.0}"); let _ = Mac.probe("mouse-on-box", "up 303,${s.box_h - 24.0}") }
-        610 => { let _ = Mac.probe("say", "CARET again pinned=${s.words_pinned} open=${s.box_h.to_i64()}"); s.recording = false; s.out = false; cmds.quit() }
-        365 => { s.dragging_box = false; s.landing = false; s.out = false; cmds.quit() }
-        _ => {}
-    }
-}
-
-/// The naming self-test, on a note called Talk.
-priv fn play_names(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
-    match s.ticks {
-        8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } } }
-        10 => { let _ = Mac.probe("copy-between", "window>everything"); let _ = Mac.probe("copy-between", "light>first"); let _ = Mac.probe("copy-between", "plain>line") }
-        12 => { let _ = Mac.probe("name-by-typing", "Speaker 2") }
-        20 => { let _ = Mac.probe("type", "Ann") }
-        25 => { let _ = Mac.probe("key", "return") }
-        30 => say(s, "named by typing")
-        51 => { let _ = Mac.probe("name-passage", "Ann>Speaker 1") }
-        53 => say(s, "one passage changed")
-        54 => { let _ = Mac.probe("name-everywhere", "Speaker 1>Ann") }
-        56 => say(s, "merged")
-        60 => cmds.quit()
-        _ => {}
-    }
-}
-
-priv fn play_voice(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
-    match s.ticks {
-        8 => record(mut s, if s.calls { .Call } else { .Listen })
-        12 => {
-            if s.list.len() == 0 && s.calls {
-                for n in s.notes { if n.name.starts_with(LIST) { mac_event(mut s, "words ${n.name}"); break } }
-                say(s, "list is ${s.list}")
-            }
-        }
-        60 => say(s, "six seconds in")
-        61 => { let _ = Mac.probe("replace-word", "fantasies>daydreams") }
-        90 => { say(s, "edited"); step(mut s, true); step(mut s, true) }
-        93 => say(s, "on another note")
-        130 => { let r = s.rec.clone(); for i in 0u64..s.notes.len() { if s.notes[i].name == r { turn_to(mut s, .Some(i)); break } } }
-        132 => say(s, "back on the live note")
-        260 => { say(s, "before stop"); let _ = Mac.rec_stop(); s.recording = false }
-        285 => say(s, "finished, audio=${s.audio} rec=${s.rec}")
-        286 => { let _ = Mac.probe("click-time", "[0:0") }
-        300 => say(s, "clicked the mark: at=${Mac.play_at()} on=${Mac.play_on()} | ${s.note}")
-        301 => { let _ = Mac.play_pause() }
-        302 => { s.mode = .Audio; s.to_box = true }
-        305 => { let _ = Mac.probe("key", "return") }
-        310 => say(s, "deleted the audio, audio=${s.audio}")
-        311 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Attention as a budget" { turn_to(mut s, .Some(i)); break } } }
-        312 => { let _ = Mac.focus(1); let _ = Mac.probe("cursor-after", "attention"); record(mut s, .Speak) }
-        380 => { let _ = Mac.rec_stop(); s.recording = false }
-        400 => say(s, "spoke in the middle, audio=${s.audio}")
-        404 => cmds.quit()
-        _ => {}
-    }
-}
-
-priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
-    let at = s.ticks
-    match at {
-        8 => say(s, "start")
-        10 => { let _ = Mac.probe("type", "win") }
-        14 => say(s, "typed win")
-        15 => { let _ = Mac.probe("key", "return") }
-        18 => { let _ = Mac.probe("type", " Extra words.") }
-        26 => say(s, "edited the page")
-        27 => { let _ = Mac.probe("command", "l") }
-        30 => say(s, "back to the box")
-        31 => { let _ = Mac.probe("type", "x") }
-        32 => say(s, "typed over the old search")
-        33 => { let _ = Mac.probe("key", "escape") }
-        34 => { let _ = Mac.probe("key", "down") }
-        36 => { let _ = Mac.probe("key", "down") }
-        39 => say(s, "two downs")
-        40 => { let _ = Mac.probe("key", "escape") }
-        42 => { let _ = Mac.probe("type", "Brand new idea") }
-        47 => say(s, "no match")
-        48 => { let _ = Mac.probe("key", "return") }
-        51 => { let _ = Mac.probe("type", "first line") }
-        59 => say(s, "new note")
-        60 => { let _ = Mac.probe("command", "r") }
-        63 => { let _ = Mac.probe("type", " two") }
-        66 => { let _ = Mac.probe("key", "return") }
-        70 => say(s, "renamed")
-        71 => { let _ = Mac.probe("command", "\x7f") }
-        74 => say(s, "asked to trash")
-        75 => { let _ = Mac.probe("key", "escape") }
-        79 => say(s, "kept it")
-        80 => { let _ = Mac.probe("command", "\x7f") }
-        83 => { let _ = Mac.probe("key", "escape") }
-        87 => say(s, "asked again and kept it")
-        88 => { let _ = Mac.probe("type", "zz") }
-        91 => say(s, "typing again")
-        92 => { let _ = Mac.probe("key", "escape") }
-        94 => { let _ = Mac.probe("command", "j") }
-        96 => { let _ = Mac.probe("command", "j") }
-        98 => say(s, "two command-J from the box")
-        99 => { let _ = Mac.probe("command", "r") }
-        102 => { let _ = Mac.probe("type", " B") }
-        105 => { let _ = Mac.probe("key", "return") }
-        108 => say(s, "renamed from the box")
-        110 => cmds.quit()
-        _ => {}
-    }
-}
-
+/// Application entry point: opens the UI runner, drives the event loop, and saves cleanly on exit.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     provide { ui.WindowHost, Mac } {
         let raw: [u8; 1024] = [0; 1024]
         let n = Mac.folder(mut raw)
         if n <= 0 { return 1u8 }
-        let dir = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => { return 1u8 } }
-        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, marks: std.os.args().len() > 1 && std.os.args()[1] == "marks", look: std.os.args().len() > 1 && (std.os.args()[1] == "look" || std.os.args()[1] == "drag" || std.os.args()[1] == "desk"), desk: std.os.args().len() > 1 && std.os.args()[1] == "desk", drag: std.os.args().len() > 1 && std.os.args()[1] == "drag", dictate: std.os.args().len() > 1 && std.os.args()[1] == "dictate", names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1, reduce: Mac.reduce() == 1, last_kind: kind_of(Mac.kind_get()) }
+        let .Some(dir) = decode_utf8(raw[0..n.to_u64()]) else { return 1u8 }
+        let s = State {
+            lib: Library { dir }
+            rec: Recording { last_kind: kind_of(Mac.kind_get()) }
+            selftest: parse_selftest(std.os.args())
+            dark: Mac.dark() == 1
+            reduce: Mac.reduce() == 1
+            fd: Mac.wake_fd()
+        }
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) {}
         s.now = Mac.now()
-        if s.recording { let _ = Mac.rec_stop(); s.recording = false }
-        // Give the engine a moment to write the last words.
-        let raw: [u8; 8192] = [0; 8192]
+        if s.rec.active { let _ = Mac.rec_stop(); s.rec.active = false }
+        // Give the speech engine a moment to flush the final words before closing.
+        let ev_buf: [u8; 8192] = [0; 8192]
         for _i in 0u64..30 {
-            if s.rec.len() == 0 { break }
+            if s.rec.note.len() == 0 { break }
             let _ = Mac.wait(100)
             while true {
-                let n = Mac.next_event(mut raw)
-                if n == -1 { break }
-                if n < 0 { continue }
-                let name = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => "" }
-                mac_event(mut s, name)
+                let m = Mac.next_event(mut ev_buf)
+                if m == -1 { break }
+                if m < 0 { continue }
+                let name = read_utf8_once(ev_buf[0..m.to_u64()], mut s.utf8_warned, mut s.note)
+                if name.len() > 0 { mac_event(mut s, name) }
             }
         }
         finish(mut s)
