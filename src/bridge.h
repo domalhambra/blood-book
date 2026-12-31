@@ -18,6 +18,7 @@ int32_t nb_trash(const uint8_t *path, size_t n);       // moves a file to the Tr
 int64_t nb_now(void);                                  // seconds since 1970
 int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n); // scripted input for the self-test
 int64_t nb_stamp(uint32_t form, uint8_t *buf, size_t len);  // now: 0 for a file name, 1 for reading
+void nb_probe_menu(const char *title);                 // self-test: presses a menu line, or lists them
 int32_t nb_leave(void);                                // ends the app now, after everything is saved
 int32_t nb_wait(uint32_t ms);                          // lets events arrive
 // The note being written by voice keeps its own text, even while another note is on the page.

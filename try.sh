@@ -1,6 +1,8 @@
 #!/bin/zsh
 # Runs a self-test on made-up notes in build/try, and photographs it. Real notes are never touched.
 #   ./try.sh look             pictures of each state: build/try/<state>.png
+#   ./try.sh drag             the capsule dragged out and put back
+#   ./try.sh desk             the menus, the bar of a recording, hovering
 #   ./try.sh names|marks      the naming and highlight self-tests
 # It borrows the speech helpers from an app built before (NOTEBOOK_APP).
 set -e

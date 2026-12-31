@@ -1864,8 +1864,11 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
         NSPoint at = NSMakePoint([p[0] doubleValue], bw.contentView.bounds.size.height - [p[1] doubleValue]);
         NSEventType ty = [parts[0] isEqualToString:@"down"] ? NSEventTypeLeftMouseDown
                        : [parts[0] isEqualToString:@"move"] ? NSEventTypeLeftMouseDragged
+                       : [parts[0] isEqualToString:@"over"] ? NSEventTypeMouseMoved
                        : NSEventTypeLeftMouseUp;
         [NSApp postEvent:[NSEvent mouseEventWithType:ty location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:bw.windowNumber context:nil eventNumber:0 clickCount:1 pressure:(ty == NSEventTypeLeftMouseUp ? 0 : 1)] atStart:NO];
+    } else if (what == 18) { // press a line of the ... menu or the menu bar's, by its title; with none, list them
+        nb_probe_menu(t.UTF8String);
     } else if (what == 17) { // the same on the main window
         NSArray *q = [t componentsSeparatedByString:@" "], *p = [q[1] componentsSeparatedByString:@","];
         bool down = [q[0] isEqual:@"down"], move = [q[0] isEqual:@"move"];

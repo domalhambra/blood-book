@@ -6,5 +6,8 @@
 - `speakers/` is a small Swift program that says who is speaking, using FluidAudio (Apache 2.0). `src/speakers.blood` matches its times to words. `src/sound.m` records and runs the helpers.
 - `src/quotes.blood` writes quotes. `src/notion.m` is the only code that goes online, and only when a quote is sent. Tests use a stand-in server on this Mac.
 - `src/notes.blood` finds, names and saves notes. It has no window code. `src/main.blood` is the window.
+- `src/look.blood` holds every color, size and speed. `src/capsule.blood` draws the capsule, in the window and floating. `src/desk.m` holds the menus and the menu bar icon.
+- Blood draws the capsule on its overlay layer, above the NSTextView. It takes clicks there straight from the event queue, so an NSEvent monitor never sees them: `watch_drags` in `src/bridge.m` looks at the queue instead.
+- `./try.sh look|drag|desk|names|marks` runs a self-test on made-up notes and takes pictures. Look at them after changing how anything is drawn. Never press Listen, Speak or Call in a test: it records for real.
 - Tests use temporary folders. Never read or write `~/Documents/Notebook` in a test.
 - Never commit notes, transcripts, recordings, names or personal paths. The code will be public.

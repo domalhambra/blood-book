@@ -385,3 +385,13 @@ int32_t nb_kind_set(uint32_t kind) {
     }
     return 0;
 }
+
+void nb_probe_menu(const char *title) {
+    NSString *want = @(title);
+    for (NSMenu *m in @[nb_build_menu_more(1), g_tray.menu ?: [NSMenu new]]) {
+        [m update];
+        if (!want.length) fprintf(stderr, "MENU %s\n", [[m.itemArray valueForKey:@"title"] componentsJoinedByString:@" | "].UTF8String);
+        else for (NSMenuItem *i in m.itemArray) if ([i.title hasPrefix:want]) { [m performActionForItemAtIndex:[m indexOfItem:i]]; return; }
+    }
+    if (!want.length) fprintf(stderr, "MENU BAR icon=%d wide=%.0f\n", g_tray.button.image != nil, g_tray.button.frame.size.width);
+}

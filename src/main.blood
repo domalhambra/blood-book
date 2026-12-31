@@ -148,6 +148,7 @@ pub struct State {
     marks: bool = false
     look: bool = false
     drag: bool = false
+    desk: bool = false
     /// Name of the note being written by voice, or empty.
     rec: str = ""
     kind: Kind = .Speak
@@ -893,7 +894,7 @@ priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
         "drop-audio" => if s.audio.len() > 0 { keep(mut s); s.mode = .Audio; s.to_box = true }
         "tray-toggle" => if s.recording { let _ = Mac.rec_stop(); s.recording = false; put_head(s) } else { let k = s.last_kind; record(mut s, k) }
         "tray-catch" => catch_now(mut s)
-        "tray-box" => s.box = !s.box
+        "tray-box" => if s.out { s.out = false; s.box = false; save_box_pref(s); sync_under(mut s) } else { s.box = !s.box }
         "moved" => s.away = Mac.away() == 1
         "front" => { keep(mut s); reload(mut s) }
         "find" => { keep(mut s); s.mode = .Find; let q = s.query.clone(); fill_box(mut s, q); s.to_box = true }
@@ -1296,6 +1297,8 @@ priv fn play_marks(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs
 priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
     // `selftest drag` goes from the first picture straight to dragging.
     if s.drag && s.ticks == 20 { s.ticks = 205 }
+    // `selftest desk` tries the menus, the bar of a recording and hovering.
+    if s.desk && s.ticks == 20 { s.ticks = 418 }
     match s.ticks {
         8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } }; say(s, "SHOT ready") }
         26 => { s.hover = 2; say(s, "SHOT hover") }
@@ -1373,6 +1376,24 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
             sync_box_words(mut s)
         }
         345 => { say(s, "SHOT landing") }
+        420 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } } }
+        424 => { s.playing = false; s.at = 0; s.sound_len = 840 }
+        426 => { let _ = Mac.probe(17, "down 220,676"); let _ = Mac.probe(17, "move 300,676"); let _ = Mac.probe(17, "move 330,676"); let _ = Mac.probe(17, "up 330,676") }
+        429 => { let _ = Mac.probe(16, "BAR at=${s.at} of ${s.sound_len} out=${s.out}"); let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
+        431 => { let _ = Mac.probe(18, "") }
+        432 => { let _ = Mac.probe(18, "Rename") }
+        435 => { let _ = Mac.probe(16, "RENAME mode=${s.mode is .Rename} box=${s.field.value}"); let _ = Mac.probe(1, "escape") }
+        438 => { let _ = Mac.probe(18, "Move to Trash") }
+        441 => { let _ = Mac.probe(16, "TRASH asks=${s.mode is .Trash}"); let _ = Mac.probe(1, "escape") }
+        444 => { let _ = Mac.probe(18, "Delete audio") }
+        447 => { let _ = Mac.probe(16, "AUDIO asks=${s.mode is .Audio} still=${s.audio.len() > 0}"); let _ = Mac.probe(1, "escape") }
+        450 => { s.recording = true; s.kind = .Listen; s.seconds = 5; s.out = true; s.settled_line = "Words to see on hover."; ensure_box_pos(mut s) }
+        454 => { let _ = Mac.probe(16, "HOVER before=${s.box_h.to_i64()}"); let _ = Mac.probe(14, "over 200,24") }
+        490 => { let _ = Mac.probe(16, "HOVER open=${s.box_h.to_i64()}"); let _ = Mac.probe(14, "over -1,-1") }
+        530 => { let _ = Mac.probe(16, "HOVER left=${s.box_h.to_i64()}"); let _ = Mac.probe(18, "") }
+        532 => { let _ = Mac.probe(14, "down 303,${s.box_h - 24.0}"); let _ = Mac.probe(14, "up 303,${s.box_h - 24.0}") }
+        570 => { let _ = Mac.probe(16, "CARET pinned=${s.words_pinned} open=${s.box_h.to_i64()}"); let _ = Mac.probe(14, "down 303,${s.box_h - 24.0}"); let _ = Mac.probe(14, "up 303,${s.box_h - 24.0}") }
+        610 => { let _ = Mac.probe(16, "CARET again pinned=${s.words_pinned} open=${s.box_h.to_i64()}"); s.recording = false; s.out = false; cmds.quit() }
         365 => { s.dragging_box = false; s.landing = false; s.out = false; cmds.quit() }
         _ => {}
     }
@@ -1483,7 +1504,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         let n = Mac.folder(mut raw)
         if n <= 0 { return 1u8 }
         let dir = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => { return 1u8 } }
-        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, marks: std.os.args().len() > 1 && std.os.args()[1] == "marks", look: std.os.args().len() > 1 && (std.os.args()[1] == "look" || std.os.args()[1] == "drag"), drag: std.os.args().len() > 1 && std.os.args()[1] == "drag", names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1, reduce: Mac.reduce() == 1, last_kind: kind_of(Mac.kind_get()) }
+        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, marks: std.os.args().len() > 1 && std.os.args()[1] == "marks", look: std.os.args().len() > 1 && (std.os.args()[1] == "look" || std.os.args()[1] == "drag" || std.os.args()[1] == "desk"), desk: std.os.args().len() > 1 && std.os.args()[1] == "desk", drag: std.os.args().len() > 1 && std.os.args()[1] == "drag", names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1, reduce: Mac.reduce() == 1, last_kind: kind_of(Mac.kind_get()) }
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) {}

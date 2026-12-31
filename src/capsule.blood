@@ -411,7 +411,7 @@ pub fn draw_capsule(s: State, l: Look, mut v: ui.View<Msg>) {
             let outline = v.style(ui.Style {
                 overlay: true
                 blocks_input: false
-                bg: .Some(l.ink.with_alpha(0.05))
+                bg: .Some(l.ink.with_alpha(0.012))
                 border: .Some(l.mute.with_alpha(0.55))
                 border_w: 1.5
                 radius: 24.0
