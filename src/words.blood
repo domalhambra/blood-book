@@ -4,8 +4,10 @@ namespace bloodbook
 
 pub const LIST: str = "Words for "
 
+/// One replacement rule from a word list note.
 pub struct Fix { pub heard: Vec<Vec<u8>>, pub want: str }
 
+/// Parsed terms and word-level fixes from a `Words for ...` note.
 pub struct Words { pub terms: str = "", pub fixes: Vec<Fix> = [] }
 
 /// Where `->` starts in a line.

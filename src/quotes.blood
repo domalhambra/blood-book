@@ -22,6 +22,7 @@ pub fn read_parts(raw: str) -> Vec<Part> {
     out
 }
 
+/// Counts the distinct non-empty speaker names across a quote's paragraphs.
 pub fn speakers_in(parts: Vec<Part>) -> u64 {
     let seen: Vec<str> = []
     for p in parts {

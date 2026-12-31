@@ -9,6 +9,7 @@ pub const DICT_READ_TIMEOUT_MS: u64 = 3000u64
 pub const DICT_TYPED_SHOW_MS: u64 = 4000u64
 pub const DICT_NOTE_SHOW_MS: u64 = 7000u64
 
+/// Current stage of the dictation panel and state machine.
 @derive(Eq)
 pub enum DictStage {
     Off
@@ -20,6 +21,7 @@ pub enum DictStage {
     Trouble { msg: str }
 }
 
+/// Side-effecting action requested by the dictation state machine.
 @derive(Eq)
 pub enum DictAct {
     Start
@@ -29,12 +31,14 @@ pub enum DictAct {
     Deliver { text: str }
 }
 
+/// One finished phrase collected inside an open dictation stretch.
 pub struct DictPhrase {
     pub from: u64
     pub to: u64
     pub text: str
 }
 
+/// One stretch of dictated audio sent to the accurate model.
 pub struct DictStretch {
     pub from: u64
     pub to: u64
@@ -43,6 +47,7 @@ pub struct DictStretch {
     pub done: bool = false
 }
 
+/// Pure state machine for holding a key to dictate into any app.
 pub struct Dict {
     pub stage: DictStage = .Off
     pub stage_at: u64 = 0
@@ -340,10 +345,19 @@ pub fn Dict.tick(mut d: Dict, now_ms: u64, hovering: bool) -> Vec<DictAct> {
     }
 }
 
+/// Marks dictation as typed into `app` and starts its short banner timer.
 pub fn Dict.set_typed(mut d: Dict, app: str, now_ms: u64) { d.stage = .Typed { app: app.clone() }; d.stage_at = now_ms }
+
+/// Marks dictation as saved into today's note because there was nowhere to type.
 pub fn Dict.set_kept(mut d: Dict, now_ms: u64) { d.stage = .Kept; d.stage_at = now_ms }
+
+/// Marks dictation as needing macOS accessibility permission to type.
 pub fn Dict.set_ask(mut d: Dict, now_ms: u64) { d.stage = .Ask; d.stage_at = now_ms }
+
+/// Resets the dictation run and shows an error message in the floating panel.
 pub fn Dict.set_trouble(mut d: Dict, msg: str, now_ms: u64) { reset_run(mut d, .Trouble { msg: msg.clone() }, now_ms) }
+
+/// Hides the dictation panel immediately.
 pub fn Dict.dismiss(mut d: Dict) { d.stage = .Off }
 
 // ---------------------------------------------------------------------------

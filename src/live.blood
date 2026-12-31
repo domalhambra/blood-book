@@ -24,6 +24,7 @@ pub struct Live { pub words: Vec<Word> = [], pub tail: u64 = 0, pub reach: u64 =
 /// What a correction does to the page, and the phrase's words afterward.
 pub struct Corrected { pub steps: Vec<Step>, pub words: Vec<Word> }
 
+/// Splits text on spaces and line breaks into whole words.
 pub fn split(text: str) -> Vec<str> {
     let out: Vec<str> = []
     let from: u64 = 0
@@ -174,6 +175,7 @@ pub fn Live.correct(mut l: Live, at: u64, text: str, marks: Vec<Mark>) -> Correc
 /// The larger model sometimes skips most of a phrase. Losing words is worse than a misspelling.
 pub fn cut_short(text: str, had: u64) -> bool { had > 4 && split(text).len() * 10 < had * 6 }
 
+/// Returns an owned copy of a word list.
 pub fn copy_words(from: Vec<Word>) -> Vec<Word> {
     let out: Vec<Word> = []
     for w in from { out.push(Word { id: w.id, heard: w.heard.clone() }) }

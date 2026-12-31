@@ -88,6 +88,7 @@ pub fn who_spoke(words: Vec<str>, turns: Vec<Turn>, at: u64, to: u64) -> Vec<Cut
 /// Names for voices, numbered as they first speak.
 pub struct Voice { pub who: i64, pub name: str }
 
+/// Returns the display name for voice `who`, assigning a new numbered label if unseen.
 pub fn name_of(mut voices: Vec<Voice>, who: i64) -> str {
     for v in voices { if v.who == who { return v.name.clone() } }
     let n: u64 = 1

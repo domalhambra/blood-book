@@ -1,0 +1,56 @@
+/// Tests for dictation note saving, write-failure handling, and self-test argument parsing.
+/// Uses temporary folders only and never touches the user's real notebook.
+namespace bloodbook
+
+test "save_dictated_file writes and appends when folder is writable" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("nb-dict-ok")?
+        defer std.r#test.TempDir.close(move tmp)?
+
+        let dir: str = tmp.join("notes")?
+        assert save_dictated_file(dir, "Dictated Dec 31", "", "First line.")
+        assert save_dictated_file(dir, "Dictated Dec 31", "First line.", "Second line.")
+
+        let saved: str = std.sys.Fs.read_text(std.path.join(dir, "Dictated Dec 31.md"))?
+        assert saved == "First line.\n\nSecond line."
+    }
+}
+
+test "save_dictated_file returns false when target folder cannot be written" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("nb-dict-fail")?
+        defer std.r#test.TempDir.close(move tmp)?
+
+        // A regular file standing where the notes folder is expected blocks saving.
+        let blocker: str = tmp.join("not-a-dir")?
+        std.sys.Fs.write_atomic(blocker, "occupied")?
+        assert !save_dictated_file(blocker, "Dictated Dec 31", "", "Important dictated words.")
+    }
+}
+
+test "fail_dictated_save shows Trouble with a plain message" {
+    let d = Dict {}
+    fail_dictated_save(mut d, true, 1234u64)
+    assert d.stage == .Trouble { msg: "Couldn’t save to today’s note. Your words are on the clipboard." }
+    assert d.stage_at == 1234u64
+
+    let d2 = Dict {}
+    fail_dictated_save(mut d2, false, 5678u64)
+    assert d2.stage == .Trouble { msg: "Couldn’t save to today’s note." }
+    assert d2.stage_at == 5678u64
+}
+
+test "parse_selftest maps command-line arguments to one SelfTest enum" {
+    assert parse_selftest([]) == .Off
+    assert parse_selftest(["selftest"]) == .Basic
+    assert parse_selftest(["selftest", "dictate"]) == .Dictate
+    assert parse_selftest(["selftest", "marks"]) == .Marks
+    assert parse_selftest(["selftest", "names"]) == .Names
+    assert parse_selftest(["selftest", "look"]) == .Look
+    assert parse_selftest(["selftest", "drag"]) == .Drag
+    assert parse_selftest(["selftest", "desk"]) == .Desk
+    assert parse_selftest(["selftest", "voice"]) == .Voice { call: false }
+    assert parse_selftest(["selftest", "voice", "call"]) == .Voice { call: true }
+    assert parse_selftest(["selftest", "voice", "listen", "who"]) == .Who { call: false }
+    assert parse_selftest(["selftest", "voice", "call", "who"]) == .Who { call: true }
+}
