@@ -67,6 +67,29 @@ int32_t nb_reduce(void);                               // 1 when the Mac is set 
 int32_t nb_kind_get(void);                             // the kind of recording used last: 1 Speak, 2 Listen, 3 Call
 int32_t nb_kind_set(uint32_t kind);
 int32_t nb_rec_level(void);                            // sound.m: how loud it is now, 0 to 100
+// Floating box position, dragging, screens, cursor, and remembered state.
+int64_t nb_now_ms(void);
+int32_t nb_drag_start(float grab_x, float grab_y);
+float nb_mouse_x(void);
+float nb_mouse_y(void);
+int32_t nb_page_open(void);
+float nb_page_x(void);
+float nb_page_y(void);
+float nb_page_w(void);
+float nb_page_h(void);
+float nb_box_x(void);
+float nb_box_y(void);
+int32_t nb_box_win_id(void);
+int32_t nb_on_screen(float x, float y, float w, float h);
+float nb_default_box_x(float w);
+float nb_default_box_y(void);
+float nb_screen_top(float x, float y);
+int32_t nb_box_pref_get(void);
+float nb_box_pref_x(void);
+float nb_box_pref_y(void);
+int32_t nb_box_pref_set(uint32_t out, uint32_t pinned, uint32_t has_pos, float x, float y);
+int32_t nb_cursor(uint32_t kind);
+int32_t nb_menu_record_box(float x, float y, uint32_t kind, const uint8_t *lists, size_t n, uint32_t put_back);
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
 void nb_post(NSString *name);                          // main thread only

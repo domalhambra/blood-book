@@ -123,6 +123,20 @@ int32_t nb_menu_record(float x, float y, uint32_t kind, const uint8_t *lists, si
     return 0;
 }
 
+int32_t nb_menu_record_box(float x, float y, uint32_t kind, const uint8_t *lists, size_t n, uint32_t put_back) {
+    NSWindow *w = nil;
+    for (NSWindow *cand in NSApp.windows) if ([cand.title isEqualToString:@"Notebook box"]) { w = cand; break; }
+    if (!w || !w.contentView) return -1;
+    NSMenu *m = nb_build_menu_record(kind, lists, n);
+    if (put_back) {
+        [m addItem:[NSMenuItem separatorItem]];
+        [m addItem:menu_item(@"Put back", @"put-back", nil, 0)];
+    }
+    NSPoint pt = NSMakePoint(x, w.contentView.bounds.size.height - y);
+    pop_menu(m, w, pt, YES);
+    return 0;
+}
+
 NSMenu *nb_build_menu_more(uint32_t audio) {
     NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
     [m addItem:menu_item(@"Rename", @"rename", @"r", NSEventModifierFlagCommand)];

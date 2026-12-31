@@ -1226,13 +1226,140 @@ int32_t nb_under(float points) {
 }
 
 int32_t nb_away(void) { return !NSApp.active; }
+
+static NSWindow *box_window(void) {
+    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"Notebook box"]) return w;
+    return nil;
+}
+
+static BOOL g_dragging = NO;
+static CGFloat g_drag_gx = 0.0, g_drag_gy = 0.0;
+static id g_drag_mon = nil;
+
+static void ensure_drag_monitor(void) {
+    if (g_drag_mon) return;
+    g_drag_mon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp) handler:^NSEvent *(NSEvent *e) {
+        if (!g_dragging) return e;
+        NSWindow *bw = box_window();
+        NSPoint sp = e.window ? [e.window convertPointToScreen:e.locationInWindow] : NSEvent.mouseLocation;
+        CGFloat nx = sp.x - g_drag_gx;
+        CGFloat ny = sp.y - g_drag_gy;
+        if (e.type == NSEventTypeLeftMouseDragged) {
+            if (bw) [bw setFrameOrigin:NSMakePoint(nx, ny)];
+            nb_post([NSString stringWithFormat:@"box-move %.1f %.1f", nx, ny]);
+            return nil;
+        }
+        g_dragging = NO;
+        if (bw) [bw setFrameOrigin:NSMakePoint(nx, ny)];
+        nb_post([NSString stringWithFormat:@"box-drop %.1f %.1f", nx, ny]);
+        return e;
+    }];
+}
+
+int32_t nb_drag_start(float grab_x, float grab_y) {
+    ensure_drag_monitor();
+    g_dragging = YES;
+    g_drag_gx = (CGFloat)grab_x;
+    g_drag_gy = (CGFloat)grab_y;
+    NSWindow *bw = box_window();
+    if (bw && (NSEvent.pressedMouseButtons & 1)) {
+        NSPoint sp = NSEvent.mouseLocation;
+        [bw setFrameOrigin:NSMakePoint(sp.x - g_drag_gx, sp.y - g_drag_gy)];
+    }
+    return 0;
+}
+
 // Moves the floating box with the mouse button that is down now.
 int32_t nb_drag_box(void) {
-    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"Notebook box"] && NSEvent.pressedMouseButtons & 1) {
+    NSWindow *w = box_window();
+    if (w && (NSEvent.pressedMouseButtons & 1)) {
         NSPoint at = NSEvent.mouseLocation;
         NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:[w convertPointFromScreen:at] modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
         [w performWindowDragWithEvent:e];
     }
+    return 0;
+}
+
+int64_t nb_now_ms(void) { return (int64_t)(NSProcessInfo.processInfo.systemUptime * 1000.0); }
+float nb_mouse_x(void) { return (float)NSEvent.mouseLocation.x; }
+float nb_mouse_y(void) { return (float)NSEvent.mouseLocation.y; }
+
+int32_t nb_page_open(void) { return (g_win && g_win.isVisible && !g_win.isMiniaturized) ? 1 : 0; }
+float nb_page_x(void) { return g_win ? (float)g_win.frame.origin.x : 0.0f; }
+float nb_page_y(void) { return g_win ? (float)g_win.frame.origin.y : 0.0f; }
+float nb_page_w(void) { return g_win ? (float)g_win.frame.size.width : 0.0f; }
+float nb_page_h(void) { return g_win ? (float)g_win.frame.size.height : 0.0f; }
+
+float nb_box_x(void) { NSWindow *w = box_window(); return w ? (float)w.frame.origin.x : 0.0f; }
+float nb_box_y(void) { NSWindow *w = box_window(); return w ? (float)w.frame.origin.y : 0.0f; }
+int32_t nb_box_win_id(void) { NSWindow *w = box_window(); return w ? (int32_t)w.windowNumber : 0; }
+
+int32_t nb_on_screen(float x, float y, float w, float h) {
+    NSRect r = NSMakeRect(x, y, MAX(1.0f, w), MAX(1.0f, h));
+    for (NSScreen *s in NSScreen.screens) {
+        if (!NSIsEmptyRect(NSIntersectionRect(r, s.visibleFrame))) return 1;
+    }
+    return 0;
+}
+
+float nb_default_box_x(float w) {
+    NSScreen *s = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    if (!s) return 100.0f;
+    return (float)(NSMidX(s.visibleFrame) - w * 0.5);
+}
+
+float nb_default_box_y(void) {
+    NSScreen *s = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    if (!s) return 60.0f;
+    return (float)(NSMinY(s.visibleFrame) + 32.0);
+}
+
+float nb_screen_top(float x, float y) {
+    NSPoint p = NSMakePoint(x, y);
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSPointInRect(p, s.frame)) return (float)NSMaxY(s.visibleFrame);
+    }
+    NSScreen *s = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    return s ? (float)NSMaxY(s.visibleFrame) : 900.0f;
+}
+
+int32_t nb_box_pref_get(void) {
+    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    int32_t bits = 0;
+    if ([d boolForKey:@"capsuleOut"]) bits |= 1;
+    if ([d boolForKey:@"capsuleWordsPinned"]) bits |= 2;
+    if ([d boolForKey:@"capsuleHasPos"]) bits |= 4;
+    return bits;
+}
+
+float nb_box_pref_x(void) {
+    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0.0f;
+    return (float)[NSUserDefaults.standardUserDefaults doubleForKey:@"capsuleX"];
+}
+
+float nb_box_pref_y(void) {
+    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0.0f;
+    return (float)[NSUserDefaults.standardUserDefaults doubleForKey:@"capsuleY"];
+}
+
+int32_t nb_box_pref_set(uint32_t out, uint32_t pinned, uint32_t has_pos, float x, float y) {
+    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setBool:(out != 0) forKey:@"capsuleOut"];
+    [d setBool:(pinned != 0) forKey:@"capsuleWordsPinned"];
+    [d setBool:(has_pos != 0) forKey:@"capsuleHasPos"];
+    if (has_pos) {
+        [d setDouble:(double)x forKey:@"capsuleX"];
+        [d setDouble:(double)y forKey:@"capsuleY"];
+    }
+    return 0;
+}
+
+int32_t nb_cursor(uint32_t kind) {
+    if (kind == 1) [NSCursor.openHandCursor set];
+    else if (kind == 2) [NSCursor.closedHandCursor set];
+    else [NSCursor.arrowCursor set];
     return 0;
 }
 
@@ -1708,6 +1835,23 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
         NSPoint at = NSMakePoint([p[0] doubleValue], g_win.contentView.bounds.size.height - [p[1] doubleValue]);
         for (int up = 0; up < 2; up++)
             [NSApp postEvent:[NSEvent mouseEventWithType:up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:g_win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:up ? 0 : 1] atStart:NO];
+    } else if (what == 14) { // post a mouse event on the floating box: `down|move|up x,y` from top left
+        NSWindow *bw = box_window();
+        if (!bw || !bw.contentView) return -1;
+        NSArray *parts = [t componentsSeparatedByString:@" "];
+        if (parts.count < 2) return -1;
+        NSArray *p = [parts[1] componentsSeparatedByString:@","];
+        if (p.count < 2) return -1;
+        NSPoint at = NSMakePoint([p[0] doubleValue], bw.contentView.bounds.size.height - [p[1] doubleValue]);
+        NSEventType ty = [parts[0] isEqualToString:@"down"] ? NSEventTypeLeftMouseDown
+                       : [parts[0] isEqualToString:@"move"] ? NSEventTypeLeftMouseDragged
+                       : NSEventTypeLeftMouseUp;
+        [NSApp postEvent:[NSEvent mouseEventWithType:ty location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:bw.windowNumber context:nil eventNumber:0 clickCount:1 pressure:(ty == NSEventTypeLeftMouseUp ? 0 : 1)] atStart:NO];
+    } else if (what == 15) { // photograph the floating box window
+        NSWindow *bw = box_window();
+        fprintf(stderr, "%s | id=%ld box=%.0f,%.0f,%.0f,%.0f\n", t.UTF8String, (long)(bw ? bw.windowNumber : 0), bw ? bw.frame.origin.x : 0.0, bw ? bw.frame.origin.y : 0.0, bw ? bw.frame.size.width : 0.0, bw ? bw.frame.size.height : 0.0);
+    } else if (what == 16) { // plain diagnostic line for self-tests
+        fprintf(stderr, "%s\n", t.UTF8String);
     } else if (what == 12) {
         [g_lights close];
     } else if (what == 7) { // name a speaker everywhere, as `old>new`
