@@ -235,8 +235,12 @@ priv fn sync_tray(mut s: State) needs { Mac } {
 /// Reads the current page selection and its bar position.
 priv fn sync_sel(mut s: State) needs { Mac } {
     s.sel = Mac.sel()
-    s.sel_x = Mac.sel_x()
-    s.sel_y = Mac.sel_y()
+    let sx = Mac.sel_x()
+    let sy = Mac.sel_y()
+    if !s.look || sx >= 0 {
+        s.sel_x = sx
+        s.sel_y = sy
+    }
 }
 
 /// Tells the page what to put at its top.
@@ -826,7 +830,8 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
                 use_list(mut s)
             }
             let dark = Mac.dark() == 1
-            if dark != s.dark || s.ticks == 1 { s.dark = dark; let _ = Mac.theme(if dark { 1 } else { 0 }) }
+            if !s.look && (dark != s.dark || s.ticks == 1) { s.dark = dark; let _ = Mac.theme(if dark { 1 } else { 0 }) }
+            else if s.look && s.ticks == 1 { s.dark = dark; let _ = Mac.theme(if dark { 1 } else { 0 }) }
             s.reduce = Mac.reduce() == 1
             if !s.look {
                 s.at = Mac.play_at()
@@ -953,7 +958,8 @@ priv fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
                 let search_bg = v.style(ui.Style { bg: .Some(l.hov), radius: 8.0, pad: ui.Insets.xy(12.0, 0.0) })
                 v.row("search", ui.Box { h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: search_bg }) { mut v =>
                     v.icon("glass", "magnifyingglass", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, tint: .Color { color: l.mute } })
-                    let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(0.0, 7.0) })
+                    let has_val = match s.mode { .Audio | .Trash => false, _ => s.field.value.len() > 0 }
+                    let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if has_val { l.ink } else { l.mute }), caret_ink: .Some(l.ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(0.0, 7.0) })
                     let spec = ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: look }
                     match s.mode {
                         .Find => v.text_field("box", "Find or start a note", s.field, spec, { move c => Msg.Box(move c) })
@@ -1100,18 +1106,18 @@ priv fn play_marks(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs
 priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
     match s.ticks {
         8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } }; say(s, "SHOT ready") }
-        18 => { s.hover = 2; say(s, "SHOT hover") }
-        28 => { s.hover = 0 - 1; let _ = Mac.probe(11, "keep the neg>shape comes"); s.sel = 1; s.sel_x = 250; s.sel_y = 528; say(s, "SHOT selected") }
-        38 => { s.sel = 0; s.sel_x = 0 - 1; s.sel_y = 0 - 1; let _ = Mac.lights_show(); say(s, "SHOT highlights") }
-        48 => { let _ = Mac.probe(12, ""); step(mut s, true); say(s, "SHOT written") }
-        58 => {
+        26 => { s.hover = 2; say(s, "SHOT hover") }
+        44 => { s.hover = 0 - 1; let _ = Mac.probe(11, "keep the neg>shape comes"); s.sel = 1; s.sel_x = 250; s.sel_y = 435; say(s, "SHOT selected") }
+        62 => { s.sel = 0; s.sel_x = 0 - 1; s.sel_y = 0 - 1; let _ = Mac.lights_show(); say(s, "SHOT highlights") }
+        80 => { let _ = Mac.probe(12, ""); step(mut s, true); say(s, "SHOT written") }
+        98 => {
             s.query = "the"
             s.field.set("the")
             search(mut s)
             turn_to(mut s, best(s.notes, s.hits, s.query))
             say(s, "SHOT search")
         }
-        68 => {
+        116 => {
             s.query = ""
             s.field.set("")
             search(mut s)
@@ -1123,16 +1129,17 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
             put_head(s)
             say(s, "SHOT empty")
         }
-        78 => {
+        134 => {
             for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } }
             s.playing = true
             s.at = 65
             s.sound_len = 840
             say(s, "SHOT playing")
         }
-        88 => { s.playing = false; s.at = 0 - 1; s.recording = true; s.kind = .Listen; s.seconds = 76; s.level = 55; say(s, "SHOT listening") }
-        98 => { s.kind = .Speak; s.seconds = 12; s.level = 45; say(s, "SHOT speaking") }
-        108 => { s.recording = false; cmds.quit() }
+        152 => { s.playing = false; s.at = 0 - 1; s.recording = true; s.kind = .Listen; s.seconds = 76; s.level = 55; say(s, "SHOT listening") }
+        170 => { s.kind = .Speak; s.seconds = 12; s.level = 45; say(s, "SHOT speaking") }
+        188 => { s.recording = false; s.playing = true; s.at = 65; s.sound_len = 840; s.dark = false; let _ = Mac.theme(0); say(s, "SHOT playing_light") }
+        206 => { s.playing = false; s.at = 0 - 1; cmds.quit() }
         _ => {}
     }
 }
