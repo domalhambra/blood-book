@@ -1242,6 +1242,20 @@ static bool g_carry;
 int32_t nb_grab(uint32_t box, float w, float skip_from, float skip_to) {
     if (box > 1) return -1;
     g_grab[box].w = w; g_grab[box].from = skip_from; g_grab[box].to = skip_to;
+    if (box) {
+        // The panel is a clear rectangle. Round what it shows, and have its shadow follow that when it changes size.
+        static NSSize last;
+        NSWindow *bw = box_window();
+        NSView *v = bw.contentView;
+        if (v && (v.layer.cornerRadius != 24 || !NSEqualSizes(last, v.bounds.size))) {
+            last = v.bounds.size;
+            v.wantsLayer = YES;
+            v.layer.cornerRadius = 24;
+            v.layer.masksToBounds = YES;
+            bw.hasShadow = YES;
+            [bw invalidateShadow];
+        }
+    }
     return 0;
 }
 static NSEvent *carry(NSEvent *e) {

@@ -1345,10 +1345,10 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
         240 => { let _ = Mac.probe(16, "BACK out=${s.out}") }
         242 => { let _ = Mac.probe(17, "down 280,676") }
         243 => { let _ = Mac.probe(17, "up 280,676") }
-        245 => { let _ = Mac.probe(16, "CLICK playing=${s.playing} out=${s.out}"); let _ = Mac.play_stop() }
+        245 => { let _ = Mac.probe(16, "CLICK playing=${s.playing} out=${s.out}"); let _ = Mac.play_stop(); s.playing = false; s.at = 0 - 1 }
         246 => { let _ = Mac.probe(17, "down 390,676") }
-        247 => { let _ = Mac.probe(17, "move 600,600") }
-        248 => { let _ = Mac.probe(17, "up 600,600") }
+        247 => { let _ = Mac.probe(17, "move 600,300") }
+        248 => { let _ = Mac.probe(17, "up 600,300") }
         250 => {
             s.recording = true
             s.kind = .Listen
