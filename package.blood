@@ -9,7 +9,7 @@ Package {
     ffi: Ffi {
         symbols: ["nb_*"]
         macos: Link {
-            c_sources: ["src/events.m", "src/window.m", "src/page.m", "src/margin.m", "src/highlights.m", "src/live.m", "src/floating.m", "src/selftest.m", "src/desk.m", "src/notion.m", "src/sound.m", "src/dictate.m"]
+            c_sources: ["src/events.m", "src/window.m", "src/page.m", "src/margin.m", "src/highlights.m", "src/live.m", "src/floating.m", "src/selftest.m", "src/desk.m", "src/notion.m", "src/recorder.m", "src/speech.m", "src/sound.m", "src/dictate.m"]
             include_dirs: ["src"]
             c_flags: ["-std=gnu23", "-fobjc-arc", "-O2", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "AVFoundation", "AudioToolbox", "CoreAudio", "Security", "Carbon", "ApplicationServices"]
