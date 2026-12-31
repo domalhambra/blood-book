@@ -39,8 +39,8 @@ Dictation has its own copy of steps 1 to 3, so it works while a note is recordin
 
 ## What surprises people
 
-- **The capsule is above the text view, on Blood's overlay layer.** Blood takes clicks there straight from the event queue, so an `NSEvent` monitor never sees them. `watch_drags` in `floating.m` looks at the queue instead.
-- **Quitting is taken over from Blood** in `window.m`. Blood turns "quit" into "close each window", which would leave the app running with none.
+- **The capsule is above the text view, on Blood's overlay layer.** Blood takes clicks there straight from the event queue, so an `NSEvent` monitor never sees them. `nb_watch_drags` in `floating.m` looks at the queue instead.
+- **Closing and quitting are taken over from Blood** in `window.m`. Blood turns "quit" into "close each window", which would leave the app running with none, and it shows a window again after its close is answered.
 - **Some names still say Notebook:** the notes folder, the models folder, the Keychain entry and the app's identifier. Changing them would lose notes, the Notion key and the permissions given in macOS. They are defined once, in `internal.h` and `build.sh`.
 - **Reading what is typed at the cursor is not always possible.** Many apps do not say whether the cursor is in a text field. Then the words are pasted anyway, and by default today's note keeps a copy.
 - **Only `notion.m` goes online,** and only when a quote is sent.

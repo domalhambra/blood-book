@@ -23,7 +23,7 @@ pub enum Msg {
     Box(ui.FieldChange), Query(str)
     Record(Kind), MenuRecord { x: f32, y: f32, in_box: bool }, Stop
     Light(bool), Take { send: bool, which: i32 }, Catch
-    ClosePage, HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CursorHand(bool)
+    HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CursorHand(bool)
     DictUndo, DictOpen, DictAllow, DictOk
     Play, PlayStop, Seek(f32)
     Enter, Escape, Up, Down, Open(u64), Hover(i64), Wheel(f32), Rename, Trash, Noop
@@ -194,6 +194,7 @@ pub fn mac_event(mut s: State, raw: str) needs { Mac, std.sys.Fs } {
         .PrevNote => step(mut s, false)
         .ShowMore => { let _ = Mac.menu_more(0.0, 0.0, if s.play.audio.len() > 0 { 1 } else { 0 }) }
         .DropAudio => start_drop_audio(mut s)
+        .ClosePage => { keep(mut s); let _ = Mac.hide_page() }
         .Quit => { s.want_quit = true }
         .TrayToggle => if s.rec.active { stop_recording(mut s) } else { let k = s.rec.last_kind; record(mut s, k) }
         .TrayCatch => catch_now(mut s)
@@ -299,7 +300,6 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
         .Light(on) => set_light(mut s, on)
         .Take { send, which } => take_quote(mut s, send, which)
         .Catch => catch_now(mut s)
-        .ClosePage => { keep(mut s); let _ = Mac.hide_page() }
         .HideBox => on_hide_box(mut s)
         .PutBack => on_box_put_back(mut s)
         .TogglePinWords => on_toggle_pin_words(mut s)
@@ -342,7 +342,6 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         theme: if s.dark { .Dark } else { .Light }
         motion
     })
-    sh.on_close(.ClosePage)
     let dictating = !(s.dict.machine.stage is .Off)
     let bw = if dictating { dict_box_width(s.dict.machine.stage) } else { current_box_w(s) }
     let bh = if dictating { dict_box_height(s.dict.machine.stage) } else { s.box.height }

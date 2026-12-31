@@ -45,6 +45,7 @@ pub enum BridgeEvent {
     PrevNote
     ShowMore
     DropAudio
+    ClosePage
     Quit
     TrayToggle
     TrayCatch
@@ -143,6 +144,7 @@ pub fn parse_event(raw: str) -> BridgeEvent {
         "light" => .ToggleLight
         "words" => .WordListClear
         "open-list" => .OpenList
+        "close-page" => .ClosePage
         "quit" => .Quit
         "lights" => .ShowLights
         "more" => .ShowMore

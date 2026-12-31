@@ -73,7 +73,7 @@ static NSEvent *handle_shortcut(NSEvent *e) {
 // Blood turns "quit the app" into "close each window". The floating box answers a close by hiding, so the app
 // would go on with nothing on screen. These replace what Blood's app delegate does for Command-Q, for Quit in
 // the Dock, and for a click on the Dock icon. macOS waits for no answer: the app saves, then ends itself.
-static void take_over_quitting(void) {
+static void take_over_quitting(NSWindow *page) {
     Class delegate = [NSApp.delegate class];
     Method quit = class_getInstanceMethod(delegate, NSSelectorFromString(@"cmdQuit:"));
     if (quit) method_setImplementation(quit, imp_implementationWithBlock(^(id app, id sender) { (void)app; (void)sender; nb_post(@"quit"); }));
@@ -87,6 +87,15 @@ static void take_over_quitting(void) {
     if (reopen) method_setImplementation(reopen, imp_implementationWithBlock(^BOOL(id app, id sender, BOOL visible) {
         (void)app; (void)sender; (void)visible;
         nb_front();
+        return NO;
+    }));
+    // Blood shows a window again once its close has been answered, so the page's close never reaches it.
+    Method close = class_getInstanceMethod([page.delegate class], @selector(windowShouldClose:));
+    if (!close) return;
+    BOOL (*was)(id, SEL, NSWindow *) = (void *)method_getImplementation(close);
+    method_setImplementation(close, imp_implementationWithBlock(^BOOL(id owner, NSWindow *closing) {
+        if (closing != nb_main_window()) return was(owner, @selector(windowShouldClose:), closing);
+        nb_post(@"close-page");
         return NO;
     }));
 }
@@ -106,7 +115,7 @@ int32_t nb_attach(void) {
                                                     usingBlock:^(NSNotification *n) { (void)n; nb_post(@"moved"); }];
     }
     nb_watch_drags();
-    take_over_quitting();
+    take_over_quitting(win);
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         return handle_shortcut(e);
     }];
