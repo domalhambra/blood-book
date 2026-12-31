@@ -71,6 +71,12 @@ pub fn words_of(text: str) -> view str from { text } {
         let j = i
         while j < n && text.byte(j) != 93u8 && text.byte(j) != 10u8 { j += 1 }
         if j < n && text.byte(j) == 93u8 { i = j + 1 }
+        // Then the speaker, as ` **Name:**`.
+        if i + 3 < n && text.byte(i) == 32u8 && text.byte(i + 1) == 42u8 && text.byte(i + 2) == 42u8 {
+            let k = i + 3
+            while k + 1 < n && text.byte(k) != 10u8 && text.byte(k) != 42u8 { k += 1 }
+            if k + 1 < n && text.byte(k) == 42u8 && text.byte(k + 1) == 42u8 { i = k + 2 }
+        }
     }
     text[i..n]
 }

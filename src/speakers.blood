@@ -1,0 +1,103 @@
+/// Decides which words belong to which voice, from times alone. Pure.
+namespace notebook
+
+/// A stretch of sound and the voice in it: 0 to 3, 9 for the microphone, or -1 for nobody.
+@derive(Copy, Eq) pub struct Turn { pub from: u64, pub to: u64, pub who: i64 }
+
+/// From word `word` on, `who` is speaking, starting at about `at` ms.
+@derive(Copy, Eq) pub struct Cut { pub word: u64, pub who: i64, pub at: u64 }
+
+/// Reads `D 480 960 2`.
+pub fn read_turn(line: str) -> Option<Turn> {
+    let p = split(line)
+    if p.len() != 4 || p[0] != "D" { return .None }
+    let from = std.num.parse_u64(p[1]) ?? { return .None }
+    let to = std.num.parse_u64(p[2]) ?? { return .None }
+    let who = if p[3] == "-" { 0 - 1 } else { (std.num.parse_u64(p[3]) ?? { return .None }).to_i64() }
+    .Some(Turn { from, to, who })
+}
+
+/// Adds a turn, joining it to the last when the voice is the same.
+pub fn add_turn(mut turns: Vec<Turn>, t: Turn) {
+    let n = turns.len()
+    if n > 0 && turns[n - 1].who == t.who && turns[n - 1].to == t.from { turns[n - 1] = Turn { from: turns[n - 1].from, to: t.to, who: t.who } } else { turns.push(t) }
+}
+
+/// Speech between two times: silence taken out, and blips shorter than 0.4 s given to the voice before.
+priv fn speech(turns: Vec<Turn>, at: u64, to: u64) -> Vec<Turn> {
+    let out: Vec<Turn> = []
+    for t in turns {
+        let a = if t.from > at { t.from } else { at }
+        let b = if t.to < to { t.to } else { to }
+        if b <= a || t.who < 0 { continue }
+        let n = out.len()
+        let who = if n > 0 && b - a < 400 { out[n - 1].who } else { t.who }
+        out.push(Turn { from: a, to: b, who })
+    }
+    // A blip at the very start belongs to the voice after it.
+    if out.len() > 1 && out[0].to - out[0].from < 400 { out[0] = Turn { from: out[0].from, to: out[0].to, who: out[1].who } }
+    out
+}
+
+priv fn ends_sentence(w: str) -> bool {
+    let n = w.len()
+    n > 0 && (w.byte(n - 1) == 46u8 || w.byte(n - 1) == 63u8 || w.byte(n - 1) == 33u8)
+}
+
+/// Splits a phrase between voices. The engines do not time each word, so the words are spread over
+/// the speech, and a change is moved to a sentence end when one is within five words.
+pub fn who_spoke(words: Vec<str>, turns: Vec<Turn>, at: u64, to: u64) -> Vec<Cut> {
+    let cuts: Vec<Cut> = []
+    let said = speech(turns, at, to)
+    if words.len() == 0 || said.len() == 0 { return cuts }
+    let time: u64 = 0
+    for t in said { time += t.to - t.from }
+    let letters: u64 = 0
+    for w in words { letters += w.len() + 1 }
+    cuts.push(Cut { word: 0, who: said[0].who, at: said[0].from })
+    let gone: u64 = 0
+    for i in 1u64..said.len() {
+        gone += said[i - 1].to - said[i - 1].from
+        if said[i].who == said[i - 1].who { continue }
+        // The first word that starts at or after the change.
+        let want = gone * letters / time
+        let k: u64 = 0
+        let sum: u64 = 0
+        while k < words.len() && sum + words[k].len() / 2 < want { sum += words[k].len() + 1; k += 1 }
+        let best = k
+        for d in 0u64..6 {
+            if k >= d && k - d > 0 && k - d <= words.len() && ends_sentence(words[k - d - 1]) { best = k - d; break }
+            if k + d > 0 && k + d <= words.len() && ends_sentence(words[k + d - 1]) { best = k + d; break }
+        }
+        cuts.push(Cut { word: best, who: said[i].who, at: said[i].from })
+    }
+    // Later cuts win when two land on the same word, and a cut past the end says nothing.
+    let out: Vec<Cut> = []
+    for i in 0u64..cuts.len() {
+        let c = cuts[i]
+        if c.word >= words.len() { continue }
+        let beaten = false
+        for j in (i + 1)..cuts.len() { if cuts[j].word <= c.word { beaten = true } }
+        if beaten { continue }
+        if out.len() > 0 && out[out.len() - 1].who == c.who { continue }
+        out.push(c)
+    }
+    out
+}
+
+/// Names for voices, numbered as they first speak.
+pub struct Voice { pub who: i64, pub name: str }
+
+pub fn name_of(mut voices: Vec<Voice>, who: i64) -> str {
+    for v in voices { if v.who == who { return v.name.clone() } }
+    let n: u64 = 1
+    for v in voices { if v.who != 9 { n += 1 } }
+    let name = if who == 9 { "Me" } else { "Speaker $n" }
+    voices.push(Voice { who, name: name.clone() })
+    name
+}
+
+/// A voice renamed everywhere keeps its new name for what it says next.
+pub fn rename_voice(mut voices: Vec<Voice>, old: str, new: str) {
+    for v in mut voices { if v.name == old { v.name = new.clone() } }
+}

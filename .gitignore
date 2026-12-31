@@ -4,3 +4,4 @@
 *.mp3
 /models/
 .blood/
+speakers/.build/

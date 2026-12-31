@@ -33,6 +33,7 @@ int32_t nb_word_drop(uint64_t id);
 int64_t nb_word_text(uint64_t id, uint8_t *buf, size_t len);
 int32_t nb_word_settle(uint64_t id, uint32_t keep);    // no longer gray; `keep` leaves its number on it
 int32_t nb_live_style(void);
+int32_t nb_turn(uint64_t id, const uint8_t *s, size_t n); // starts a new paragraph just before a word
 int64_t nb_pref_get(uint8_t *buf, size_t len);         // the word list used last
 int32_t nb_pref_set(const uint8_t *s, size_t n);
 int32_t nb_audio_gone(const uint8_t *path, size_t n);  // swaps a note's audio link for a plain line

@@ -18,3 +18,5 @@ int32_t nb_fix_on(void);
 int32_t nb_fix_words(const uint8_t *terms, size_t n);
 int32_t nb_fix(uint64_t from_ms, uint64_t to_ms);
 int32_t nb_fix_stop(void);
+// Who is speaking, for Listen and Call. It posts "D <from ms> <to ms> <who>", and "M" at the end.
+int32_t nb_who_on(void);

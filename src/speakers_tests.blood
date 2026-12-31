@@ -1,0 +1,32 @@
+namespace notebook
+
+test "turns are read and joined" {
+    let turns: Vec<Turn> = []
+    for l in ["D 0 480 0", "D 480 960 0", "D 960 1040 -", "D 1040 1440 9"] { if read_turn(l) is .Some(t) { add_turn(mut turns, t) } }
+    assert turns.len() == 3 && turns[0].to == 960 && turns[1].who == 0 - 1 && turns[2].who == 9
+    assert read_turn("D end") is .None
+}
+
+test "a change of voice moves to the nearest sentence end" {
+    let words = split("So what do you say to that? I say it is men's health really.")
+    let cuts = who_spoke(words, [Turn { from: 1000, to: 3300, who: 0 }, Turn { from: 3300, to: 5000, who: 2 }], 900, 5600)
+    assert cuts.len() == 2 && cuts[0].word == 0 && cuts[0].who == 0
+    assert cuts[1].who == 2 && words[cuts[1].word] == "I" && cuts[1].at == 3300
+}
+
+test "silence does not shift the words, and a blip is ignored" {
+    let words = split("one two three. four five six.")
+    let cuts = who_spoke(words, [Turn { from: 0, to: 1000, who: 0 }, Turn { from: 1000, to: 4000, who: 0 - 1 }, Turn { from: 4000, to: 5000, who: 1 }, Turn { from: 5000, to: 5200, who: 0 }], 0, 5300)
+    assert cuts.len() == 2 && words[cuts[1].word] == "four" && cuts[1].who == 1
+}
+
+test "no speech means no label" {
+    assert who_spoke(split("hm"), [Turn { from: 0, to: 900, who: 0 - 1 }], 0, 900).len() == 0
+}
+
+test "voices are numbered as they speak and keep a new name" {
+    let v: Vec<Voice> = []
+    assert name_of(mut v, 2) == "Speaker 1" && name_of(mut v, 9) == "Me" && name_of(mut v, 0) == "Speaker 2"
+    rename_voice(mut v, "Speaker 1", "Chris")
+    assert name_of(mut v, 2) == "Chris" && name_of(mut v, 1) == "Speaker 3"
+}

@@ -31,6 +31,8 @@ extern service Mac {
     fn word_text(id: u64, mut buf: [u8]) -> i64 = "nb_word_text";
     fn word_settle(id: u64, keep: u32) -> i32 = "nb_word_settle";
     fn live_style() -> i32 = "nb_live_style";
+    fn turn(id: u64, s: [u8]) -> i32 = "nb_turn";
+    fn who_on() -> i32 = "nb_who_on";
     fn pref_get(mut buf: [u8]) -> i64 = "nb_pref_get";
     fn pref_set(s: [u8]) -> i32 = "nb_pref_set";
     fn fix_start() -> i32 = "nb_fix_start";
@@ -65,6 +67,12 @@ const STRIP: f32 = 30.0
 const BOX: f32 = 52.0
 const BAR: f32 = 40.0
 
+/// Where a phrase ends, and the time mark that opens its paragraph, or 0.
+@derive(Copy) pub struct Spoken { pub at: u64, pub to: u64, pub mark: u64 }
+
+/// A corrected phrase waiting for its speaker.
+pub struct Owed { pub span: Spoken, pub words: Vec<Word> }
+
 pub struct State {
     dir: str
     notes: Vec<Note> = []
@@ -86,6 +94,8 @@ pub struct State {
     script: bool = false
     voice: bool = false
     calls: bool = false
+    who: bool = false
+    names: bool = false
     /// Name of the note being written by voice, or empty.
     rec: str = ""
     kind: Kind = .Speak
@@ -95,6 +105,15 @@ pub struct State {
     phrase: Option<u64> = .None
     opened: u64 = 0
     said: str = ""
+    /// Speaker labels: whether they are on, how far the voices are known, and phrases without one yet.
+    labels: bool = false
+    known: u64 = 0
+    turns: Vec<Turn> = []
+    voices: Vec<Voice> = []
+    speaker: str = ""
+    ends: Vec<Spoken> = []
+    owed: Vec<Owed> = []
+    mark: u64 = 0
     /// When the quick engine finished, or 0. Corrections can still be on their way.
     ended: i64 = 0
     /// Name of the word list note in use, or empty, and what it holds.
@@ -230,7 +249,7 @@ priv fn record(mut s: State, kind: Kind) needs { Mac, std.sys.Fs } {
         reload(mut s)
         let _ = Mac.set_text("", 1)
     }
-    let sound = "audio/${stamp(0)}.aac"
+    let sound = "audio/${stamp(0)}-${match kind { .Speak => "speak", .Listen => "listen", .Call => "call" }}.aac"
     let _ = Mac.live_begin(if kind is .Speak { 1 } else { 0 })
     let got = Mac.rec_start(match kind { .Speak => 1u32, .Listen => 2u32, .Call => 3u32 }, "${s.dir}/$sound")
     if got != 0 {
@@ -244,6 +263,20 @@ priv fn record(mut s: State, kind: Kind) needs { Mac, std.sys.Fs } {
     s.recording = true
     s.live = Live {}
     s.ended = 0
+    s.labels = Mac.who_on() == 1
+    s.known = 0
+    s.turns = []
+    s.voices = []
+    s.ends = []
+    s.owed = []
+    s.mark = 0
+    s.opened = 0
+    s.speaker = ""
+    // A note recorded into before already has a Speaker 1.
+    if at_open(s) is .Some(n) {
+        let k: u64 = 1
+        while s.notes[n].text.contains("**Speaker $k:**") { s.voices.push(Voice { who: 100 + k.to_i64(), name: "Speaker $k" }); k += 1 }
+    }
     let _ = Mac.fix_start()
     use_list(mut s)
     s.phrase = .None
@@ -253,7 +286,7 @@ priv fn record(mut s: State, kind: Kind) needs { Mac, std.sys.Fs } {
     s.audio = ""
     if !(kind is .Speak) {
         let gap = if Mac.live_len() > 0 { "\n\n" } else { "" }
-        let _ = Mac.live_add("$gap[Audio, ${stamp(1)}](${s.sound})\n")
+        let _ = Mac.live_add("$gap[Audio from ${if kind is .Call { "Call" } else { "Listen" }}, ${stamp(1)}](${s.sound})\n")
     }
     let _ = Mac.focus(1)
 }
@@ -264,16 +297,18 @@ priv fn hear_line(mut s: State, line: str) needs { Mac, std.sys.Fs } {
     if s.rec.len() == 0 { return }
     let at = h.at
     let text = h.text.clone()
-    if h.kind == 67u8 { correct_phrase(mut s, at, text); keep_voice(mut s); if s.ended > 0 && s.live.past.len() == 0 { finish(mut s) }; return }
+    if h.kind == 67u8 { if s.ended > 0 { s.ended = s.now }; correct_phrase(mut s, at, text); keep_voice(mut s); if_done(mut s); return }
     let last = h.kind == 70u8
     if s.phrase != .Some(at) {
         if text.len() == 0 { return }
         s.phrase = .Some(at)
-        if !(s.kind is .Speak) && (s.said.len() == 0 || opens_paragraph(at - s.opened, s.said)) {
+        s.mark = 0
+        if !(s.kind is .Speak) && (s.said.len() == 0 || opens_paragraph(if at > s.opened { at - s.opened } else { 0 }, s.said)) {
             let id = s.live.next
             s.live.next += 1
             let _ = Mac.word_mark(s.live.tail, id, "${if s.said.len() == 0 { "\n" } else { "\n\n" }}[${clock(at / 1000)}] ")
             s.live.tail = id
+            s.mark = id
             s.opened = at
         }
     }
@@ -288,6 +323,7 @@ priv fn hear_line(mut s: State, line: str) needs { Mac, std.sys.Fs } {
     if text.len() > 0 { s.said = text.clone() }
     let waiting = false
     for p in s.live.past { if p.at == at { waiting = true } }
+    if waiting && s.labels { s.ends.push(Spoken { at, to: h.to, mark: s.mark }) }
     // The phrase stays gray until the larger model has read it.
     if waiting && Mac.fix(at, h.to) != 0 { correct_phrase(mut s, at, "") }
     keep_voice(mut s)
@@ -320,12 +356,71 @@ priv fn correct_phrase(mut s: State, at: u64, text: str) needs { Mac } {
     for p in s.live.past { if p.at == at { marks = page_state(p.words) } }
     let c = s.live.correct(at, s.words.fix(text), marks)
     apply_steps(c.steps)
-    for id in c.ids {
-        let keep = id == s.live.tail
-        for p in s.live.past { if p.before == id { keep = true } }
-        let _ = Mac.word_settle(id, if keep { 1 } else { 0 })
+    let rest: Vec<Spoken> = []
+    let owed = false
+    for e in s.ends {
+        if e.at != at { rest.push(e); continue }
+        // Black already, but the words keep their numbers until the speaker is known.
+        for w in c.words { let _ = Mac.word_settle(w.id, 1) }
+        s.owed.push(Owed { span: e, words: copy_words(c.words) })
+        owed = true
     }
+    s.ends = move rest
+    if owed { label_ready(mut s) } else { let_go(s, c.words) }
     let _ = Mac.live_style()
+}
+
+/// Makes words plain text, except any that a later phrase is placed after.
+priv fn let_go(s: State, words: Vec<Word>) needs { Mac } {
+    for w in words {
+        let keep = w.id == s.live.tail
+        for p in s.live.past { if p.before == w.id { keep = true } }
+        let _ = Mac.word_settle(w.id, if keep { 1 } else { 0 })
+    }
+}
+
+/// Labels each waiting phrase whose voices are known, oldest first.
+priv fn label_ready(mut s: State) needs { Mac } {
+    let left: Vec<Owed> = []
+    let stuck = false
+    let ready: Vec<Owed> = []
+    for o in s.owed {
+        let copy = Owed { span: o.span, words: copy_words(o.words) }
+        if stuck || o.span.to > s.known { stuck = true; left.push(copy) } else { ready.push(copy) }
+    }
+    s.owed = move left
+    for o in ready { label(mut s, o) }
+    if ready.len() > 0 { let _ = Mac.live_style() }
+}
+
+/// Names the speaker at the start of a paragraph, and starts a new one where the voice changes.
+priv fn label(mut s: State, o: Owed) needs { Mac } {
+    let said: Vec<str> = []
+    for w in o.words { said.push(w.heard.clone()) }
+    let cuts = who_spoke(said, s.turns, o.span.at, o.span.to)
+    let raw: [u8; 1024] = [0; 1024]
+    let opens = o.span.mark > 0 && Mac.word_text(o.span.mark, mut raw) != -1
+    if cuts.len() == 0 && opens && s.speaker.len() > 0 { let _ = Mac.word_mark(o.span.mark, o.span.mark, "**${s.speaker}:** ") }
+    for i in 0u64..cuts.len() {
+        let c = cuts[i]
+        let name = name_of(mut s.voices, c.who)
+        if i == 0 && opens { let _ = Mac.word_mark(o.span.mark, o.span.mark, "**$name:** ") }
+        else if name != s.speaker {
+            for k in c.word..o.words.len() { if Mac.turn(o.words[k].id, "\n\n[${clock(c.at / 1000)}] **$name:** ") == 0 { break } }
+            if c.at > s.opened { s.opened = c.at }
+        }
+        s.speaker = name
+    }
+    let_go(s, o.words)
+    // Voices from before this phrase are no longer needed.
+    let later: Vec<Turn> = []
+    for t in s.turns { if t.to > o.span.at { later.push(t) } }
+    s.turns = move later
+}
+
+/// Closes the note once every word is corrected and labeled.
+priv fn if_done(mut s: State) needs { Mac, std.sys.Fs } {
+    if s.ended > 0 && s.live.past.len() == 0 && s.owed.len() == 0 { finish(mut s) }
 }
 
 /// Stops waiting for corrections and keeps the quick reading.
@@ -358,17 +453,19 @@ priv fn next_list(mut s: State) needs { Mac } {
 priv fn end_voice(mut s: State) needs { Mac, std.sys.Fs } {
     if s.rec.len() == 0 { return }
     s.ended = s.now
-    if s.live.past.len() == 0 { finish(mut s) }
+    if_done(mut s)
 }
 
 /// Every word is in: closes the live note.
 priv fn finish(mut s: State) needs { Mac, std.sys.Fs } {
     if s.rec.len() == 0 { return }
     settle_all(mut s)
+    s.known = 1000000000000
+    label_ready(mut s)
     let _ = Mac.fix_stop()
     s.ended = 0
     if s.recording { let _ = Mac.rec_stop(); s.recording = false; s.note = "The speech engine stopped. The audio is saved." }
-    if s.kind is .Speak { let _ = Mac.live_add("\n\n[Audio, ${stamp(1)}](${s.sound})\n") }
+    if s.kind is .Speak { let _ = Mac.live_add("\n\n[Audio from Speak, ${stamp(1)}](${s.sound})\n") }
     keep_voice(mut s)
     let _ = Mac.live_end()
     let was = s.rec.clone()
@@ -453,6 +550,27 @@ priv fn step(mut s: State, down: bool) needs { Mac, std.sys.Fs } {
 priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
     if name.starts_with("P ") || name.starts_with("F ") || name.starts_with("C ") { hear_line(mut s, name); return }
     if name.starts_with("E ") { s.note = name[2..name.len()].clone(); return }
+    if name.starts_with("D ") {
+        let .Some(t) = read_turn(name) else { return }
+        if s.rec.len() == 0 { return }
+        add_turn(mut s.turns, t)
+        s.known = t.to
+        if s.ended > 0 { s.ended = s.now }
+        label_ready(mut s)
+        if_done(mut s)
+        return
+    }
+    if name.starts_with("named ") {
+        for i in 6u64..name.len() {
+            if name.byte(i) != 9u8 { continue }
+            let old = name[6..i].clone()
+            let new = name[i + 1..name.len()].clone()
+            rename_voice(mut s.voices, old, new)
+            if s.speaker == old { s.speaker = new }
+            break
+        }
+        return
+    }
     if name.starts_with("hear ") {
         let parts = split(name)
         if parts.len() == 3 { hear_from(mut s, (std.num.parse_u64(parts[1]) ?? 0).to_f32(), parts[2].clone()) }
@@ -460,7 +578,8 @@ priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
     }
     match name {
         "X" => end_voice(mut s)
-        "N" => { settle_all(mut s); if s.ended > 0 { finish(mut s) } }
+        "N" => { settle_all(mut s); if_done(mut s) }
+        "M" => if s.rec.len() > 0 { s.known = 1000000000000; label_ready(mut s); keep_voice(mut s); if_done(mut s) }
         "edit" => s.dirty = true
         "front" => { keep(mut s); reload(mut s) }
         "find" => { keep(mut s); s.mode = .Find; let q = s.query.clone(); fill_box(mut s, q); s.to_box = true }
@@ -509,7 +628,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
                 if s.seconds > 5 && Mac.rec_heard() == 0 { s.note = "Only silence so far. Play something, or check Notebook in System Settings, Privacy & Security." }
                 else if s.note.starts_with("Only silence") { s.note = "" }
             }
-            if s.voice { play_voice(mut s, mut cmds) } else if s.script { play(mut s, mut cmds) }
+            if s.names { play_names(mut s, mut cmds) } else if s.who { play_who(mut s, mut cmds) } else if s.voice { play_voice(mut s, mut cmds) } else if s.script { play(mut s, mut cmds) }
         }
         .Save => keep(mut s)
         .Box(change) => {
@@ -658,6 +777,44 @@ priv fn say(s: State, what: str) needs { Mac } {
 }
 
 /// The voice self-test. NOTEBOOK_TEST_WAV stands in for the microphone and the Mac's sound.
+/// The speaker self-test: listens, then renames.
+priv fn play_who(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    match s.ticks {
+        8 => record(mut s, if s.calls { .Call } else { .Listen })
+        150 | 249 | 350 | 450 | 559 => say(s, "at ${s.seconds} s, voices known to ${s.known / 1000} s, ${s.live.past.len()} uncorrected, ${s.owed.len()} unlabeled")
+        250 => { let _ = Mac.probe(7, "Speaker 1>First Person") }
+        560 => { let _ = Mac.rec_stop(); s.recording = false }
+        600 => say(s, "finished rec=${s.rec}")
+        601 => { let _ = Mac.probe(9, "Speaker 2") }
+        610 => { let _ = Mac.probe(0, "Ann") }
+        625 => { let _ = Mac.probe(1, "return") }
+        635 => say(s, "named by typing")
+        636 => { let _ = Mac.probe(8, "Ann>First Person") }
+        640 => say(s, "one passage changed")
+        641 => { let _ = Mac.probe(9, "First Person") }
+        660 => cmds.quit()
+        _ => {}
+    }
+}
+
+/// The naming self-test, on a note called Talk.
+priv fn play_names(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac } {
+    match s.ticks {
+        8 => { for i in 0u64..s.notes.len() { if s.notes[i].name == "Talk" { turn_to(mut s, .Some(i)); break } } }
+        10 => { let _ = Mac.probe(10, "window>everything"); let _ = Mac.probe(10, "light>first"); let _ = Mac.probe(10, "plain>line") }
+        12 => { let _ = Mac.probe(9, "Speaker 2") }
+        20 => { let _ = Mac.probe(0, "Ann") }
+        25 => { let _ = Mac.probe(1, "return") }
+        30 => say(s, "named by typing")
+        51 => { let _ = Mac.probe(8, "Ann>Speaker 1") }
+        53 => say(s, "one passage changed")
+        54 => { let _ = Mac.probe(7, "Speaker 1>Ann") }
+        56 => say(s, "merged")
+        60 => cmds.quit()
+        _ => {}
+    }
+}
+
 priv fn play_voice(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
     match s.ticks {
         8 => record(mut s, if s.calls { .Call } else { .Listen })
@@ -740,7 +897,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         let n = Mac.folder(mut raw)
         if n <= 0 { return 1u8 }
         let dir = std.text.from_utf8_slice(raw[0..n.to_u64()]) catch { std.Malformed { .. } => { return 1u8 } }
-        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, calls: std.os.args().len() > 2, dark: Mac.dark() == 1 }
+        let s = State { dir, fd: Mac.wake_fd(), script: std.os.args().len() > 0, voice: std.os.args().len() > 1, names: std.os.args().len() > 1 && std.os.args()[1] == "names", calls: std.os.args().len() > 2 && std.os.args()[2] == "call", who: std.os.args().len() > 3, dark: Mac.dark() == 1 }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) {}

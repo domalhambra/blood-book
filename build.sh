@@ -10,6 +10,12 @@ mkdir -p $app/Contents/MacOS $app/Contents/Resources "$models"
 rm -f $app/Contents/Resources/whisper_blood
 cp "$engine/whisper_blood" $app/Contents/Resources/
 cp src/corrector.py $app/Contents/Resources/
+# Speaker labels. The model comes from FluidAudio: huggingface.co/FluidInference/diar-streaming-sortformer-coreml
+(cd speakers && swift build -c release 2>&1 | grep -E 'error|warning: unre' || true)
+rm -f $app/Contents/Resources/speakers
+cp speakers/.build/release/speakers $app/Contents/Resources/
+sortformer="$HOME/Library/Application Support/FluidAudio/Models/sortformer/v3/fp16/Sortformer_v2.1.mlmodelc"
+[ -d "$models/Sortformer_v2.1.mlmodelc" ] || cp -Rc "$sortformer" "$models/" || echo "no speaker model: labels are off"
 # The corrector runs on Python with mlx-whisper. Without it the app keeps the quick reading.
 python=$NOTEBOOK_PYTHON
 for p in python3 /Library/Frameworks/Python.framework/Versions/*/bin/python3(N); do
@@ -37,7 +43,7 @@ cat > $app/Contents/Info.plist <<P
 P
 # The same certificate each time, so macOS remembers the permissions you gave.
 for id in $(security find-identity -v -p codesigning | awk '/Apple Development/ { print $2 }') -; do
-  codesign -f -s $id $app/Contents/Resources/whisper_blood $app 2>/dev/null || continue
+  codesign -f -s $id $app/Contents/Resources/whisper_blood $app/Contents/Resources/speakers $app 2>/dev/null || continue
   codesign --verify --deep $app 2>/dev/null && break
 done
 [ "$id" = - ] && echo "no working certificate: macOS will ask for permissions again after each build"

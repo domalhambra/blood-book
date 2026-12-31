@@ -14,6 +14,10 @@ static bool g_loading, g_dark;
 static float g_top;
 static NSArray<NSString *> *g_words;
 static NSString *const kWord = @"notebook.word", *const kSoft = @"notebook.soft";
+// How a character of a speaker label is drawn: 1 not at all, 2 as the gap that lines up the words.
+static NSString *const kHide = @"notebook.hide";
+static const CGFloat MARGIN = 150;
+static NSString *const kLabel = @"^(\\[(?:\\d+:)?\\d+:\\d\\d\\]) (\\*\\*)([^*:\\n]+)(:\\*\\*)( ?)";
 static NSTextStorage *g_live;   // the note being written by voice
 static NSUInteger g_at;         // where its next word goes
 
@@ -71,6 +75,7 @@ static void style(NSTextStorage *ts) {
     NSRange all = NSMakeRange(0, ts.length);
     [ts beginEditing];
     [ts removeAttribute:NSLinkAttributeName range:all];
+    [ts removeAttribute:kHide range:all];
     [ts addAttributes:base_style() range:all];
     each(@"^(#{1,6})[ \\t]+(.*)$", t, ^(NSTextCheckingResult *m) {
         CGFloat size = MAX(16, 24 - 2 * (CGFloat)[m rangeAtIndex:1].length);
@@ -88,10 +93,20 @@ static void style(NSTextStorage *ts) {
     each(@"^\\[(?:(\\d+):)?(\\d+):(\\d\\d)\\]", t, ^(NSTextCheckingResult *m) {
         NSRange h = [m rangeAtIndex:1];
         int s = (h.length ? [t substringWithRange:h].intValue * 3600 : 0) + [t substringWithRange:[m rangeAtIndex:2]].intValue * 60 + [t substringWithRange:[m rangeAtIndex:3]].intValue;
-        [ts addAttributes:@{ NSLinkAttributeName: [NSString stringWithFormat:@"%d", s], NSFontAttributeName: small } range:m.range];
+        [ts addAttributes:@{ NSLinkAttributeName: [NSString stringWithFormat:@"%d", s], NSFontAttributeName: small, NSForegroundColorAttributeName: NSColor.controlAccentColor } range:m.range];
     });
     each(@"^\\[Audio[^\\]\\n]*\\]\\([^)\\n]+\\)", t, ^(NSTextCheckingResult *m) {
-        [ts addAttributes:@{ NSLinkAttributeName: @"0", NSFontAttributeName: small } range:m.range];
+        [ts addAttributes:@{ NSLinkAttributeName: @"0", NSFontAttributeName: small, NSForegroundColorAttributeName: NSColor.controlAccentColor } range:m.range];
+    });
+    // A speaker's name sits in the margin beside what they said.
+    NSMutableParagraphStyle *side = [base_style()[NSParagraphStyleAttributeName] mutableCopy];
+    side.headIndent = MARGIN;
+    each(kLabel, t, ^(NSTextCheckingResult *m) {
+        [ts addAttribute:NSParagraphStyleAttributeName value:side range:[t paragraphRangeForRange:m.range]];
+        [ts addAttribute:kHide value:@1 range:[m rangeAtIndex:2]];
+        [ts addAttribute:kHide value:@1 range:[m rangeAtIndex:4]];
+        if ([m rangeAtIndex:5].length) [ts addAttribute:kHide value:@2 range:[m rangeAtIndex:5]];
+        [ts addAttributes:@{ NSLinkAttributeName: @"who", NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold], NSForegroundColorAttributeName: NSColor.secondaryLabelColor } range:[m rangeAtIndex:3]];
     });
     [ts enumerateAttribute:kSoft inRange:all options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
         (void)stop;
@@ -120,14 +135,188 @@ static void show_marks(void) {
     }
 }
 
-@interface NotebookPage : NSObject <NSTextViewDelegate, NSTextStorageDelegate>
+// A selection as clean Markdown: no times, and names only when more than one person speaks.
+static NSString *clean(NSString *t, NSRange sel) {
+    NSRegularExpression *label = [NSRegularExpression regularExpressionWithPattern:kLabel options:0 error:nil];
+    NSRegularExpression *time = [NSRegularExpression regularExpressionWithPattern:@"^\\[(?:\\d+:)?\\d+:\\d\\d\\] ?" options:0 error:nil];
+    NSMutableArray<NSArray *> *parts = [NSMutableArray new];
+    NSMutableSet *names = [NSMutableSet new];
+    __block bool spoken = false;
+    [t enumerateSubstringsInRange:[t paragraphRangeForRange:sel] options:NSStringEnumerationByParagraphs usingBlock:^(NSString *line, NSRange r, NSRange e, BOOL *stop) {
+        (void)e; (void)stop;
+        NSRange whole = NSMakeRange(0, line.length);
+        NSTextCheckingResult *m = [label firstMatchInString:line options:0 range:whole] ?: [time firstMatchInString:line options:0 range:whole];
+        NSString *name = m.numberOfRanges > 3 ? [line substringWithRange:[m rangeAtIndex:3]] : @"";
+        if (m) spoken = true;
+        NSUInteger from = MAX(r.location + m.range.length, sel.location), to = MIN(NSMaxRange(r), NSMaxRange(sel));
+        if (to <= from) return;
+        NSString *said = [[t substringWithRange:NSMakeRange(from, to - from)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (!said.length || [said hasPrefix:@"[Audio"]) return;
+        if (name.length) [names addObject:name];
+        [parts addObject:@[ name, said ]];
+    }];
+    if (!spoken) return [t substringWithRange:sel];
+    NSMutableArray *out = [NSMutableArray new];
+    NSString *last = @"";
+    for (NSArray *p in parts) {
+        [out addObject:names.count > 1 && [p[0] length] && ![p[0] isEqual:last] ? [NSString stringWithFormat:@"**%@:** %@", p[0], p[1]] : p[1]];
+        last = p[0];
+    }
+    return [out componentsJoinedByString:@"\n\n"];
+}
+
+// Copying gives other apps the clean text. Pasting back into a note keeps times and names.
+static NSPasteboardType const kRaw = @"local.voice-notebook.text";
+@interface NotebookText : NSTextView
+@end
+@implementation NotebookText
+- (void)copy:(id)sender {
+    (void)sender;
+    NSRange r = self.selectedRange;
+    if (!r.length) return;
+    NSPasteboard *p = NSPasteboard.generalPasteboard;
+    [p clearContents];
+    [p setString:clean(self.string, r) forType:NSPasteboardTypeString];
+    [p setString:[self.string substringWithRange:r] forType:kRaw];
+}
+- (void)cut:(id)sender {
+    if (!self.selectedRange.length) return;
+    [self copy:sender];
+    [self insertText:@"" replacementRange:self.selectedRange];
+}
+- (void)paste:(id)sender {
+    NSString *raw = [NSPasteboard.generalPasteboard stringForType:kRaw];
+    if (raw) [self insertText:raw replacementRange:self.selectedRange]; else [super paste:sender];
+}
+@end
+
+// Changes text as if typed, so it can be undone.
+static void swap(NSRange r, NSString *with) {
+    if (![g_page shouldChangeTextInRange:r replacementString:with]) return;
+    [g_page.textStorage replaceCharactersInRange:r withString:with];
+    [g_page didChangeText];
+}
+
+static NSString *tidy(NSString *name) {
+    NSCharacterSet *no = [NSCharacterSet characterSetWithCharactersInString:@"*:\n\t"];
+    return [[[name componentsSeparatedByCharactersInSet:no] componentsJoinedByString:@""] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+}
+
+static void rename_all(NSString *old, NSString *name) {
+    name = tidy(name);
+    if (!name.length || [name isEqual:old]) return;
+    NSMutableArray *at = [NSMutableArray new];
+    each(kLabel, g_page.string, ^(NSTextCheckingResult *m) { if ([[g_page.string substringWithRange:[m rangeAtIndex:3]] isEqual:old]) [at addObject:[NSValue valueWithRange:[m rangeAtIndex:3]]]; });
+    for (NSValue *v in at.reverseObjectEnumerator) swap(v.rangeValue, name);
+    if (g_page.textStorage == g_live) nb_post([NSString stringWithFormat:@"named %@\t%@", old, name]);
+}
+
+static NSArray<NSString *> *speakers(void) {
+    NSMutableOrderedSet *s = [NSMutableOrderedSet new];
+    each(kLabel, g_page.string, ^(NSTextCheckingResult *m) { [s addObject:[g_page.string substringWithRange:[m rangeAtIndex:3]]]; });
+    return s.array;
+}
+
+// The label of the paragraph at a position.
+static NSRange name_at(NSUInteger at) {
+    __block NSRange hit = NSMakeRange(NSNotFound, 0);
+    NSRange line = [g_page.string paragraphRangeForRange:NSMakeRange(MIN(at, g_page.string.length), 0)];
+    each(kLabel, g_page.string, ^(NSTextCheckingResult *m) { if (NSLocationInRange(m.range.location, line)) hit = [m rangeAtIndex:3]; });
+    return hit;
+}
+
+static void rename_one(NSUInteger at, NSString *name) {
+    NSRange r = name_at(at);
+    if (r.location != NSNotFound && tidy(name).length) swap(r, tidy(name));
+}
+
+// Opens from a name in the margin.
+@interface Naming : NSViewController <NSTextFieldDelegate>
+@property NSString *old;
+@property NSUInteger at;
+@property NSTextField *field;
+@property (weak) NSPopover *pop;
+@end
+@implementation Naming
+static NSTextField *small_text(NSString *s) {
+    NSTextField *l = [NSTextField labelWithString:s];
+    l.font = [NSFont systemFontOfSize:11];
+    l.textColor = NSColor.secondaryLabelColor;
+    return l;
+}
+- (void)loadView {
+    _field = [NSTextField textFieldWithString:_old];
+    _field.target = self;
+    _field.action = @selector(all:);
+    _field.accessibilityLabel = @"Speaker's name";
+    ((NSTextFieldCell *)_field.cell).sendsActionOnEndEditing = NO;
+    NSMutableArray *rows = [@[ small_text(@"Name everywhere in this note. Press Return."), _field, small_text(@"Or change only this passage to:") ] mutableCopy];
+    NSUInteger n = 1;
+    for (NSString *s in speakers()) {
+        while ([s isEqual:[NSString stringWithFormat:@"Speaker %lu", (unsigned long)n]]) n++;
+        if ([s isEqual:_old]) continue;
+        [rows addObject:[NSButton buttonWithTitle:s target:self action:@selector(one:)]];
+    }
+    while ([speakers() containsObject:[NSString stringWithFormat:@"Speaker %lu", (unsigned long)n]]) n++;
+    [rows addObject:[NSButton buttonWithTitle:[NSString stringWithFormat:@"Speaker %lu", (unsigned long)n] target:self action:@selector(one:)]];
+    NSStackView *v = [NSStackView stackViewWithViews:rows];
+    v.orientation = NSUserInterfaceLayoutOrientationVertical;
+    v.alignment = NSLayoutAttributeLeading;
+    v.spacing = 7;
+    v.edgeInsets = NSEdgeInsetsMake(12, 14, 12, 14);
+    [_field.widthAnchor constraintEqualToConstant:250].active = YES;
+    self.view = v;
+}
+- (void)all:(id)s { (void)s; NSString *name = _field.stringValue; [_pop close]; rename_all(_old, name); }
+- (void)one:(NSButton *)b { [_pop close]; rename_one(_at, b.title); }
+@end
+
+static NSPopover *g_naming;
+static void ask_name(NSUInteger at) {
+    NSRange r = name_at(at);
+    if (r.location == NSNotFound) return;
+    Naming *n = [Naming new];
+    n.old = [g_page.string substringWithRange:r];
+    n.at = at;
+    g_naming = [NSPopover new];
+    g_naming.behavior = NSPopoverBehaviorSemitransient;
+    g_naming.contentViewController = n;
+    n.pop = g_naming;
+    NSRange g = [g_page.layoutManager glyphRangeForCharacterRange:r actualCharacterRange:NULL];
+    NSRect box = NSOffsetRect([g_page.layoutManager boundingRectForGlyphRange:g inTextContainer:g_page.textContainer], g_page.textContainerOrigin.x, g_page.textContainerOrigin.y);
+    [g_naming showRelativeToRect:box ofView:g_page preferredEdge:NSRectEdgeMaxY];
+    [n.field.window makeFirstResponder:n.field];
+    [n.field selectText:nil];
+}
+
+@interface NotebookPage : NSObject <NSTextViewDelegate, NSTextStorageDelegate, NSLayoutManagerDelegate>
 @end
 @implementation NotebookPage
+- (NSUInteger)layoutManager:(NSLayoutManager *)lm shouldGenerateGlyphs:(const CGGlyph *)g properties:(const NSGlyphProperty *)p characterIndexes:(const NSUInteger *)c font:(NSFont *)f forGlyphRange:(NSRange)r {
+    NSGlyphProperty *q = malloc(r.length * sizeof *q);
+    bool any = false;
+    for (NSUInteger i = 0; i < r.length; i++) {
+        int how = c[i] < lm.textStorage.length ? [[lm.textStorage attribute:kHide atIndex:c[i] effectiveRange:NULL] intValue] : 0;
+        q[i] = how == 1 ? NSGlyphPropertyNull : how == 2 ? NSGlyphPropertyControlCharacter : p[i];
+        any |= how != 0;
+    }
+    if (any) [lm setGlyphs:g properties:q characterIndexes:c font:f forGlyphRange:r];
+    free(q);
+    return any ? r.length : 0;
+}
+- (NSControlCharacterAction)layoutManager:(NSLayoutManager *)lm shouldUseAction:(NSControlCharacterAction)a forControlCharacterAtIndex:(NSUInteger)i {
+    return [[lm.textStorage attribute:kHide atIndex:i effectiveRange:NULL] intValue] == 2 ? NSControlCharacterActionWhitespace : a;
+}
+- (NSRect)layoutManager:(NSLayoutManager *)lm boundingBoxForControlGlyphAtIndex:(NSUInteger)g forTextContainer:(NSTextContainer *)box proposedLineFragment:(NSRect)line glyphPosition:(NSPoint)at characterIndex:(NSUInteger)i {
+    (void)lm; (void)g; (void)i; (void)box;
+    return NSMakeRect(at.x, at.y, MAX(8, MARGIN - at.x), line.size.height);
+}
 - (void)textStorage:(NSTextStorage *)ts didProcessEditing:(NSTextStorageEditActions)did range:(NSRange)r changeInLength:(NSInteger)by {
     // Keep the voice's place when text before it changes.
     if (ts == g_live && (did & NSTextStorageEditedCharacters) && r.location < g_at) g_at = (NSUInteger)MAX((NSInteger)r.location, (NSInteger)g_at + by);
 }
 - (BOOL)textView:(NSTextView *)v clickedOnLink:(id)link atIndex:(NSUInteger)at {
+    if ([link isEqual:@"who"]) { ask_name(at); return YES; }
     // The audio is the nearest link above the time, or the first one below it.
     NSString *t = v.string;
     __block NSString *file = nil;
@@ -162,7 +351,7 @@ int32_t nb_attach(void) {
     box.widthTracksTextView = YES;
     [store addLayoutManager:lm];
     [lm addTextContainer:box];
-    g_page = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 400, 100) textContainer:box];
+    g_page = [[NotebookText alloc] initWithFrame:NSMakeRect(0, 0, 400, 100) textContainer:box];
     g_page.minSize = NSZeroSize;
     g_page.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
     g_page.verticallyResizable = YES;
@@ -179,7 +368,8 @@ int32_t nb_attach(void) {
     g_page.accessibilityLabel = @"Note";
     g_delegate = [NotebookPage new];
     g_page.delegate = g_delegate;
-    g_page.linkTextAttributes = @{ NSForegroundColorAttributeName: NSColor.controlAccentColor, NSCursorAttributeName: NSCursor.pointingHandCursor };
+    lm.delegate = g_delegate;
+    g_page.linkTextAttributes = @{ NSCursorAttributeName: NSCursor.pointingHandCursor };
     g_page.typingAttributes = base_style();
     g_scroll.documentView = g_page;
     [g_win.contentView addSubview:g_scroll];
@@ -355,6 +545,14 @@ int64_t nb_word_text(uint64_t id, uint8_t *buf, size_t len) {
     if (r.location == NSNotFound) return -1;
     return give([[g_live.string substringWithRange:r] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet], buf, len);
 }
+// Starts a new paragraph just before a word.
+int32_t nb_turn(uint64_t id, const uint8_t *s, size_t n) {
+    NSRange r = word_range(id);
+    if (!g_live || r.location == NSNotFound) return -1;
+    NSUInteger at = r.location, space = at > 0 && [g_live.string characterAtIndex:at - 1] == ' ' ? 1 : 0;
+    change(NSMakeRange(at - space, space), [[NSAttributedString alloc] initWithString:take(s, n) attributes:base_style()]);
+    return 0;
+}
 int32_t nb_word_settle(uint64_t id, uint32_t keep) {
     NSRange r = word_range(id);
     if (r.location == NSNotFound) return -1;
@@ -413,12 +611,13 @@ int32_t nb_trash(const uint8_t *path, size_t n) {
 
 static void press(NSString *chars, unsigned short code, NSEventModifierFlags f) {
     for (int up = 0; up < 2; up++)
-        [NSApp postEvent:[NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:f timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:g_win.windowNumber context:nil characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:code] atStart:NO];
+        [NSApp postEvent:[NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:f timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:(g_naming.shown ? g_naming.contentViewController.view.window : g_win).windowNumber context:nil characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:code] atStart:NO];
 }
 
 int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
     NSString *t = take(s, n);
     if (what == 0) { // type
+        if (g_naming) fprintf(stderr, "typing: shown=%d key=%d field=%s\n", g_naming.shown, g_naming.contentViewController.view.window.isKeyWindow, ((Naming *)g_naming.contentViewController).field.stringValue.UTF8String);
         [t enumerateSubstringsInRange:NSMakeRange(0, t.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *c, NSRange r, NSRange e, BOOL *stop) { (void)r; (void)e; (void)stop; press(c, 0, 0); }];
     } else if (what == 1) { // named key
         NSDictionary *k = @{ @"return": @36, @"escape": @53, @"up": @126, @"down": @125, @"delete": @51 };
@@ -437,6 +636,23 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
         id link = r.location == NSNotFound ? nil : [g_page.textStorage attribute:NSLinkAttributeName atIndex:r.location effectiveRange:NULL];
         if (link) [g_delegate textView:g_page clickedOnLink:link atIndex:r.location];
         else fprintf(stderr, "no link at %s\n", t.UTF8String);
+    } else if (what == 7) { // name a speaker everywhere, as `old>new`
+        NSArray *p = [t componentsSeparatedByString:@">"];
+        rename_all(p[0], p[1]);
+    } else if (what == 8) { // change the last passage of a speaker, as `old>new`
+        NSArray *p = [t componentsSeparatedByString:@">"];
+        NSRange r = [g_page.string rangeOfString:[NSString stringWithFormat:@"**%@:**", p[0]] options:NSBackwardsSearch];
+        if (r.location != NSNotFound) rename_one(r.location, p[1]);
+    } else if (what == 9) { // click a name for real, then type a new one and press Return
+        NSRange r = [g_page.string rangeOfString:[NSString stringWithFormat:@"**%@:**", t]];
+        if (r.location != NSNotFound) [g_delegate textView:g_page clickedOnLink:@"who" atIndex:r.location + 2];
+        NSRect f = g_win.frame;
+        fprintf(stderr, "naming box shown=%d key=%d active=%d window=%.0f,%.0f,%.0f,%.0f\n", g_naming.shown, g_naming.contentViewController.view.window.isKeyWindow, NSApp.active, f.origin.x, NSMaxY(NSScreen.screens[0].frame) - NSMaxY(f), f.size.width, f.size.height);
+    } else if (what == 10) { // what copying would give, between two bits of text, as `from>to`
+        NSArray *p = [t componentsSeparatedByString:@">"];
+        NSRange a = [g_page.string rangeOfString:p[0]], z = [g_page.string rangeOfString:p[1] options:NSBackwardsSearch];
+        if (a.location != NSNotFound && z.location != NSNotFound && NSMaxRange(z) > a.location)
+            fprintf(stderr, "copied: %s\n", [clean(g_page.string, NSMakeRange(a.location, NSMaxRange(z) - a.location)) stringByReplacingOccurrencesOfString:@"\n" withString:@"⏎"].UTF8String);
     } else if (what == 6) { // put the cursor after a word
         NSRange r = [g_page.string rangeOfString:t];
         if (r.location != NSNotFound) g_page.selectedRange = NSMakeRange(NSMaxRange(r), 0);

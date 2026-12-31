@@ -26,5 +26,6 @@ test "engine lines" {
 
 test "the list skips a transcript's link and first time" {
     assert words_of("[Audio, Dec 30](audio/a.aac)\n\n[0:00] hello there") == " hello there"
+    assert words_of("[Audio, x](y)\n\n[0:00] **Chris W:** hello") == " hello"
     assert words_of("plain [Audio") == "plain [Audio" && words_of("[Audio, x](y)") == ""
 }

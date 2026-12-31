@@ -58,6 +58,10 @@ static NSTask *g_fixer;
 static NSFileHandle *g_to_fixer;
 static dispatch_queue_t g_fix_q;    // writing can wait while the model loads
 static int g_fix_run;
+static NSTask *g_who;
+static NSFileHandle *g_to_who;
+static dispatch_queue_t g_who_q;
+static int g_who_run;
 static uint64_t g_blocks;
 static CFTimeInterval g_start;
 static _Atomic bool g_on, g_heard;
@@ -102,6 +106,11 @@ static void mix(void) {
         AudioBufferList l = { .mNumberBuffers = 1, .mBuffers = { { both ? 2 : 1, both ? sizeof two : sizeof one, both ? (void *)two : (void *)one } } };
         if (g_file && ExtAudioFileWrite(g_file, BLOCK, &l)) { ExtAudioFileDispose(g_file); g_file = NULL; say(@"E The audio could not be saved. Is the disk full?"); }
         [g_to_engine writeData:[NSData dataWithBytes:one length:sizeof one] error:nil];
+        NSFileHandle *who = g_to_who;
+        if (who) {
+            NSData *d = both ? [NSData dataWithBytes:two length:sizeof two] : [NSData dataWithBytes:one length:sizeof one];
+            dispatch_async(g_who_q, ^{ [who writeData:d error:nil]; });
+        }
         [g_pcm appendBytes:one length:sizeof one];
         if (g_pcm.length > RATE * 2 * 300) { // a long silence is never asked for
             [g_pcm replaceBytesInRange:NSMakeRange(0, RATE * 2 * 60) withBytes:NULL length:0];
@@ -205,6 +214,19 @@ int32_t nb_fix_stop(void) {
     return 0;
 }
 
+static bool start_who(bool call) {
+    NSString *exe = [NSBundle.mainBundle pathForResource:@"speakers" ofType:nil];
+    NSString *model = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Notebook/models/Sortformer_v2.1.mlmodelc"];
+    if (!exe || ![NSFileManager.defaultManager fileExistsAtPath:model]) return false;
+    if (!g_who_q) g_who_q = dispatch_queue_create("notebook.who", DISPATCH_QUEUE_SERIAL);
+    int mine = ++g_who_run;
+    NSFileHandle *to = nil;
+    g_who = run(exe, @[ model, call ? @"call" : @"mono" ], &to, ^(NSString *s) { if (mine == g_who_run) nb_post(s); }, ^{ if (mine == g_who_run) { g_who = nil; nb_post(@"M"); } });
+    g_to_who = to;
+    return g_who != nil;
+}
+int32_t nb_who_on(void) { return g_who != nil; }
+
 static OSStatus start_mac(void) {
     CATapDescription *d = [[CATapDescription alloc] initMonoGlobalTapButExcludeProcesses:@[]];
     d.privateTap = YES;
@@ -253,9 +275,8 @@ static void start_mic(void) {
 }
 
 // The self-test plays a recording into the recorder instead of a real source.
-static void start_test(NSString *wav) {
+static void start_test(NSString *wav, Source *to) {
     AVAudioFile *f = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:wav] error:nil];
-    Source *to = g_mac ?: g_mic;
     [NSThread detachNewThreadWithBlock:^{
         while (g_on && f) {
             AVAudioPCMBuffer *b = [[AVAudioPCMBuffer alloc] initWithPCMFormat:f.processingFormat frameCapacity:(AVAudioFrameCount)(f.processingFormat.sampleRate / 10)];
@@ -276,9 +297,15 @@ int32_t nb_rec_start(uint32_t from, const uint8_t *path, size_t n) {
     g_mic = from & 1 ? [Source new] : nil;
     g_mac = from & 2 ? [Source new] : nil;
     g_pcm = [NSMutableData new]; g_pcm_from = 0;
+    g_to_who = nil; g_who = nil; g_who_run++;
+    if (from & 2) start_who(from == 3);
     g_blocks = 0; g_seconds = 0; g_heard = false; g_start = CACurrentMediaTime(); g_on = true;
     NSString *test = NSProcessInfo.processInfo.environment[@"NOTEBOOK_TEST_WAV"];
-    if (test) start_test(test);
+    if (test) {
+        start_test(test, g_mac ?: g_mic);
+        NSString *mic = NSProcessInfo.processInfo.environment[@"NOTEBOOK_TEST_MIC"];
+        if (mic && g_mac && g_mic) start_test(mic, g_mic);
+    }
     else {
         if (g_mac) { OSStatus e = start_mac(); if (e) nb_post([NSString stringWithFormat:@"E The Mac's sound could not be recorded (%d).", (int)e]); }
         if (g_mic) start_mic();
@@ -302,6 +329,9 @@ int32_t nb_rec_stop(void) {
         dispatch_source_cancel(g_timer);
         if (g_file) { ExtAudioFileDispose(g_file); g_file = NULL; }
         [g_to_engine closeAndReturnError:nil];
+        NSFileHandle *who = g_to_who;
+        g_to_who = nil;
+        if (who) dispatch_async(g_who_q, ^{ [who closeAndReturnError:nil]; });
     });
     g_engine = nil; g_mic = nil; g_mac = nil;
     return 0;

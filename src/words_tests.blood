@@ -20,3 +20,9 @@ test "the longest fix wins" {
     assert w.fix("On text scout day we go") == "On scout day we go"
     assert w.fix("a Text Scout?") == "a tech scout?"
 }
+
+test "fixes work with accented words" {
+    let w = read_words("Übermensch, Žižek\n- Zizek -> Žižek\n- uber mensch -> Übermensch\n")
+    assert w.terms == "Übermensch, Žižek"
+    assert w.fix("“Zizek” on the uber mensch… naïve") == "Žižek” on the Übermensch… naïve" || w.fix("Zizek on the uber mensch, naïve") == "Žižek on the Übermensch, naïve"
+}

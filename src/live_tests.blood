@@ -175,3 +175,13 @@ test "an edited word is not added back after a run of different readings" {
         }
     }
 }
+
+test "accents, quotes and dashes survive" {
+    assert split("Žižek said “no” — twice…  é").len() == 6
+    let l = Live {}
+    let page: Vec<(u64, str)> = []
+    hear(mut l, mut page, "a cafe", false)?
+    finish_phrase(mut l, mut page, 0, "a café")?
+    correct(mut l, mut page, 0, "“A café” — really?")?
+    assert page_text(page) == "“A café” — really?"
+}
