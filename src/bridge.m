@@ -468,6 +468,16 @@ static PassView *g_margin_hov;
 @interface MarginOverlay : PassView
 @end
 static void update_margin_rects(void);
+// Covers only what is in view and a bit around it: a layer as tall as a long transcript takes hundreds of megabytes.
+static void place_margin(bool force) {
+    if (!g_margin_view) return;
+    NSRect all = g_page.bounds, see = NSIntersectionRect(g_page.visibleRect, all);
+    if (!force && NSContainsRect(g_margin_view.frame, see)) return;
+    NSRect f = NSIntersectionRect(NSInsetRect(see, 0, -400), all);
+    g_margin_view.frame = f;
+    g_margin_view.bounds = f; // so drawing keeps using the page's own points
+    [g_margin_view setNeedsDisplay:YES];
+}
 @implementation MarginOverlay
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirtyRect {
@@ -546,7 +556,7 @@ static void layout_page_insets(void) {
         g_head.needsLayout = YES;
     }
     [g_page.layoutManager ensureLayoutForTextContainer:g_page.textContainer];
-    if (g_margin_view) { g_margin_view.frame = g_page.bounds; [g_margin_view setNeedsDisplay:YES]; }
+    place_margin(true);
     [g_page setNeedsDisplay:YES];
 }
 
@@ -565,7 +575,7 @@ static NSPasteboardType const kRaw = @"local.voice-notebook.text";
     if (fabs(self.textContainer.containerSize.width - cw) > 0.5)
         self.textContainer.containerSize = NSMakeSize(cw, CGFLOAT_MAX);
     if (g_head) g_head.frame = NSMakeRect(COL_LEFT, HEAD_TOP, cw, HEAD_H);
-    if (g_margin_view) { g_margin_view.frame = self.bounds; [g_margin_view setNeedsDisplay:YES]; }
+    place_margin(true);
 }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
@@ -1364,7 +1374,6 @@ int32_t nb_attach(void) {
     g_margin_hov.alphaValue = 0.0;
     [g_page addSubview:g_margin_hov];
     g_margin_view = [[MarginOverlay alloc] initWithFrame:g_page.bounds];
-    g_margin_view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [g_page addSubview:g_margin_view];
     g_head = [[NotebookHead alloc] initWithFrame:NSZeroRect];
     g_head.hidden = YES;
@@ -1373,6 +1382,7 @@ int32_t nb_attach(void) {
     [g_win.contentView addSubview:g_scroll];
     nb_layout(g_top);
     [NSNotificationCenter.defaultCenter addObserverForName:NSViewBoundsDidChangeNotification object:g_scroll.contentView queue:nil usingBlock:^(NSNotification *n) {
+        place_margin(false);
         (void)n;
         if (!g_scroll_sel_queued && (g_sel > 0 || nb_sel() > 0)) {
             g_scroll_sel_queued = true;
