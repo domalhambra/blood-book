@@ -69,7 +69,7 @@ int32_t nb_kind_set(uint32_t kind);
 int32_t nb_rec_level(void);                            // sound.m: how loud it is now, 0 to 100
 // Floating box position, dragging, screens, cursor, and remembered state.
 int64_t nb_now_ms(void);
-int32_t nb_drag_start(float grab_x, float grab_y);
+int32_t nb_move_box(float x, float y);
 float nb_mouse_x(void);
 float nb_mouse_y(void);
 int32_t nb_page_open(void);

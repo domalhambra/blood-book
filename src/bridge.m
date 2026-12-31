@@ -1232,40 +1232,10 @@ static NSWindow *box_window(void) {
     return nil;
 }
 
-static BOOL g_dragging = NO;
-static CGFloat g_drag_gx = 0.0, g_drag_gy = 0.0;
-static id g_drag_mon = nil;
-
-static void ensure_drag_monitor(void) {
-    if (g_drag_mon) return;
-    g_drag_mon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp) handler:^NSEvent *(NSEvent *e) {
-        if (!g_dragging) return e;
-        NSWindow *bw = box_window();
-        NSPoint sp = e.window ? [e.window convertPointToScreen:e.locationInWindow] : NSEvent.mouseLocation;
-        CGFloat nx = sp.x - g_drag_gx;
-        CGFloat ny = sp.y - g_drag_gy;
-        if (e.type == NSEventTypeLeftMouseDragged) {
-            if (bw) [bw setFrameOrigin:NSMakePoint(nx, ny)];
-            nb_post([NSString stringWithFormat:@"box-move %.1f %.1f", nx, ny]);
-            return nil;
-        }
-        g_dragging = NO;
-        if (bw) [bw setFrameOrigin:NSMakePoint(nx, ny)];
-        nb_post([NSString stringWithFormat:@"box-drop %.1f %.1f", nx, ny]);
-        return e;
-    }];
-}
-
-int32_t nb_drag_start(float grab_x, float grab_y) {
-    ensure_drag_monitor();
-    g_dragging = YES;
-    g_drag_gx = (CGFloat)grab_x;
-    g_drag_gy = (CGFloat)grab_y;
+int32_t nb_move_box(float x, float y) {
     NSWindow *bw = box_window();
-    if (bw && (NSEvent.pressedMouseButtons & 1)) {
-        NSPoint sp = NSEvent.mouseLocation;
-        [bw setFrameOrigin:NSMakePoint(sp.x - g_drag_gx, sp.y - g_drag_gy)];
-    }
+    if (!bw) return -1;
+    [bw setFrameOrigin:NSMakePoint((CGFloat)x, (CGFloat)y)];
     return 0;
 }
 

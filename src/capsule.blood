@@ -418,12 +418,22 @@ pub fn draw_capsule(s: State, l: Look, mut v: ui.View<Msg>) {
     let pass = v.style(ui.Style { overlay: true, blocks_input: false })
     let target_w = capsule_width(s.recording, s.kind is .Speak, !s.recording && s.rec.len() > 0, s.playing || s.at >= 0, s.audio.len() > 0)
     if !capsule_visible(s.out) {
+        if s.cap_dragging {
+            v.col("over", ui.Box { h: .Fill, justify: .End, align: .Center, style: pass }) { mut v =>
+                v.row("capsule", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, style: pass }) { mut _v => }
+                v.on_input({ move e => match e.kind {
+                    .Move => .Send(Msg.CapMove { x: e.x, y: e.y })
+                    .Up { .. } | .Cancel => .Send(Msg.CapRelease)
+                    _ => .Pass
+                } })
+            }
+        }
         if s.dragging_box && s.landing {
             let outline = v.style(ui.Style {
                 overlay: true
                 blocks_input: false
-                bg: .Some(l.hov)
-                border: .Some(l.mute.with_alpha(0.45))
+                bg: .Some(l.ink.with_alpha(0.05))
+                border: .Some(l.mute.with_alpha(0.55))
                 border_w: 1.5
                 radius: 24.0
             })
@@ -544,8 +554,13 @@ pub fn draw_box(s: State, mut v: ui.View<Msg>) {
             if clicks >= 2 { .Send(Msg.PutBack) }
             else { .Send(Msg.BoxPress { x: e.x, y: e.y, h: e.rect.h }) }
         } else { .Pass }
-        .Move => if !s.box_hover { .Send(Msg.BoxHover(true)) } else if over_card && !s.cursor_hand { .Send(Msg.CursorHand(true)) } else if !over_card && s.cursor_hand { .Send(Msg.CursorHand(false)) } else { .Pass }
-        .Leave => .Send(Msg.BoxHover(false))
+        .Move => if s.dragging_box { .Send(Msg.BoxMove { x: e.x, y: e.y, h: e.rect.h }) }
+            else if !s.box_hover { .Send(Msg.BoxHover(true)) }
+            else if over_card && !s.cursor_hand { .Send(Msg.CursorHand(true)) }
+            else if !over_card && s.cursor_hand { .Send(Msg.CursorHand(false)) }
+            else { .Pass }
+        .Up { .. } | .Cancel => if s.dragging_box { .Send(Msg.BoxRelease) } else { .Pass }
+        .Leave => if !s.dragging_box { .Send(Msg.BoxHover(false)) } else { .Pass }
         _ => .Pass
     } })
 }

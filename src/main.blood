@@ -79,7 +79,7 @@ extern service Mac {
     fn kind_set(kind: u32) -> i32 = "nb_kind_set";
     fn rec_level() -> i32 = "nb_rec_level";
     fn now_ms() -> i64 = "nb_now_ms";
-    fn drag_start(grab_x: f32, grab_y: f32) -> i32 = "nb_drag_start";
+    fn move_box(x: f32, y: f32) -> i32 = "nb_move_box";
     fn mouse_x() -> f32 = "nb_mouse_x";
     fn mouse_y() -> f32 = "nb_mouse_y";
     fn page_open() -> i32 = "nb_page_open";
@@ -109,7 +109,7 @@ extern service Mac {
 /// How a recording is made. Speak is the microphone, Listen the Mac's sound, Call both.
 @derive(Copy, Eq) pub enum Kind { Speak, Listen, Call }
 
-pub enum Msg { Wake, Tick, Save, Box(ui.FieldChange), Query(str), Record(Kind), MenuRecord { x: f32, y: f32, in_box: bool }, Light(bool), Lights, Take { send: bool, which: i32 }, Catch, ShowBox(bool), HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CapPress { x: f32, y: f32, w: f32, h: f32 }, CapMove { x: f32, y: f32 }, CapRelease, BoxPress { x: f32, y: f32, h: f32 }, CursorHand(bool), Drag, Stop, Play, PlayStop, Seek(f32), Enter, Escape, Up, Down, Pick(u64), Open(u64), Hover(i64), Wheel(f32), Rename, Trash, Noop }
+pub enum Msg { Wake, Tick, Save, Box(ui.FieldChange), Query(str), Record(Kind), MenuRecord { x: f32, y: f32, in_box: bool }, Light(bool), Lights, Take { send: bool, which: i32 }, Catch, ShowBox(bool), HideBox, PutBack, TogglePinWords, BoxHover(bool), BoxHoverCheck, CapPress { x: f32, y: f32, w: f32, h: f32 }, CapMove { x: f32, y: f32 }, CapRelease, BoxPress { x: f32, y: f32, h: f32 }, BoxMove { x: f32, y: f32, h: f32 }, BoxRelease, CursorHand(bool), Drag, Stop, Play, PlayStop, Seek(f32), Enter, Escape, Up, Down, Pick(u64), Open(u64), Hover(i64), Wheel(f32), Rename, Trash, Noop }
 
 /// Where a phrase ends, and the time mark that opens its paragraph, or 0.
 @derive(Copy) pub struct Spoken { pub at: u64, pub to: u64, pub mark: u64 }
@@ -195,6 +195,9 @@ pub struct State {
     box_y: f32 = 0.0
     box_has_pos: bool = false
     dragging_box: bool = false
+    cap_dragging: bool = false
+    drag_grab_x: f32 = 0.0
+    drag_grab_y: f32 = 0.0
     landing: bool = false
     cap_down: bool = false
     cap_start_x: f32 = 0.0
@@ -325,14 +328,6 @@ priv fn sync_box_words(mut s: State) needs { Mac } {
     }
     let elapsed = if now_ms >= s.box_h_start_ms { now_ms - s.box_h_start_ms } else { 0u64 }
     s.box_h = anim_height(s.box_h_from, s.box_h_to, elapsed, BOX_GROW_MS, s.reduce)
-}
-
-priv fn parse_pair(rest: str) -> Option<(f32, f32)> {
-    let parts = split(rest)
-    if parts.len() < 2 { return .None }
-    let x = try { std.num.parse_f64(parts[0])?.to_f32() } catch { _ => { return .None } }
-    let y = try { std.num.parse_f64(parts[1])?.to_f32() } catch { _ => { return .None } }
-    .Some((x, y))
 }
 
 priv fn box_over_landing(s: State, x: f32, y: f32) -> bool needs { Mac } {
@@ -879,38 +874,8 @@ priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
         if parts.len() == 3 { hear_from(mut s, (std.num.parse_u64(parts[1]) ?? 0).to_f32(), parts[2].clone()) }
         return
     }
-    if name.starts_with("box-move ") {
-        if parse_pair(name[9..name.len()].clone()) is .Some((x, y)) {
-            s.box_x = x
-            s.box_y = y
-            s.box_has_pos = true
-            s.landing = box_over_landing(s, x, y)
-        }
-        return
-    }
-    if name.starts_with("box-drop ") {
-        s.dragging_box = false
-        if s.cursor_hand { s.cursor_hand = false; let _ = Mac.cursor(0) }
-        if parse_pair(name[9..name.len()].clone()) is .Some((x, y)) {
-            if box_over_landing(s, x, y) {
-                s.out = false
-                s.landing = false
-                save_box_pref(s)
-                sync_under(mut s)
-            } else {
-                s.box_x = x
-                s.box_y = y
-                s.box_has_pos = true
-                s.landing = false
-                save_box_pref(s)
-            }
-        } else {
-            s.landing = false
-        }
-        return
-    }
     match name {
-        "put-back" => { s.out = false; s.landing = false; s.dragging_box = false; save_box_pref(s); sync_under(mut s) }
+        "put-back" => { s.out = false; s.landing = false; s.dragging_box = false; s.cap_dragging = false; save_box_pref(s); sync_under(mut s) }
         "X" => end_voice(mut s)
         "N" => { settle_all(mut s); if_done(mut s) }
         "M" => if s.rec.len() > 0 { s.known = 1000000000000; label_ready(mut s); keep_voice(mut s); if_done(mut s) }
@@ -1090,6 +1055,16 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
             s.cap_h = h
         }
         .CapMove { x, y } => {
+            if s.cap_dragging {
+                let nx = Mac.mouse_x() - s.drag_grab_x
+                let ny = Mac.mouse_y() - s.drag_grab_y
+                let _ = Mac.move_box(nx, ny)
+                s.box_x = nx
+                s.box_y = ny
+                s.box_has_pos = true
+                s.landing = box_over_landing(s, nx, ny)
+                return
+            }
             if !s.cap_down { return }
             let dx = x - s.cap_start_x
             let dy = y - s.cap_start_y
@@ -1102,30 +1077,74 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
                 s.cap_dy = 0.0
                 s.out = true
                 s.dragging_box = true
+                s.cap_dragging = true
                 s.landing = false
                 let bw = current_box_w(s)
                 let grab_x = if s.cap_start_x > bw - 8.0 { bw - 8.0 } else if s.cap_start_x < 8.0 { 8.0 } else { s.cap_start_x }
                 let grab_y = if s.cap_h > s.cap_start_y { s.cap_h - s.cap_start_y } else { BOX_H_CLOSED * 0.5 }
-                s.box_x = Mac.mouse_x() - grab_x
-                s.box_y = Mac.mouse_y() - grab_y
+                s.drag_grab_x = grab_x
+                s.drag_grab_y = grab_y
+                let nx = Mac.mouse_x() - grab_x
+                let ny = Mac.mouse_y() - grab_y
+                s.box_x = nx
+                s.box_y = ny
                 s.box_has_pos = true
                 sync_under(mut s)
                 save_box_pref(s)
                 let _ = Mac.cursor(2)
-                let _ = Mac.drag_start(grab_x, grab_y)
+                let _ = Mac.move_box(nx, ny)
             }
         }
         .CapRelease => {
             s.cap_down = false
             s.cap_dx = 0.0
             s.cap_dy = 0.0
+            if s.cap_dragging {
+                s.cap_dragging = false
+                s.dragging_box = false
+                if s.cursor_hand { s.cursor_hand = false }
+                let _ = Mac.cursor(0)
+                if s.landing {
+                    s.out = false
+                    s.landing = false
+                    save_box_pref(s)
+                    sync_under(mut s)
+                } else {
+                    save_box_pref(s)
+                }
+            }
         }
         .BoxPress { x, y, h } => {
             s.dragging_box = true
-            let grab_x = x
-            let grab_y = if h > y { h - y } else { BOX_H_CLOSED * 0.5 }
+            s.drag_grab_x = x
+            s.drag_grab_y = if h > y { h - y } else { BOX_H_CLOSED * 0.5 }
             let _ = Mac.cursor(2)
-            let _ = Mac.drag_start(grab_x, grab_y)
+        }
+        .BoxMove { x, y, h } => {
+            if !s.dragging_box { return }
+            let dx = x - s.drag_grab_x
+            let dy = (if h > y { h - y } else { 0.0 }) - s.drag_grab_y
+            let nx = Mac.box_x() + dx
+            let ny = Mac.box_y() + dy
+            let _ = Mac.move_box(nx, ny)
+            s.box_x = nx
+            s.box_y = ny
+            s.box_has_pos = true
+            s.landing = box_over_landing(s, nx, ny)
+        }
+        .BoxRelease => {
+            if !s.dragging_box { return }
+            s.dragging_box = false
+            if s.cursor_hand { s.cursor_hand = false }
+            let _ = Mac.cursor(0)
+            if s.landing {
+                s.out = false
+                s.landing = false
+                save_box_pref(s)
+                sync_under(mut s)
+            } else {
+                save_box_pref(s)
+            }
         }
         .CursorHand(on) => {
             if on != s.cursor_hand {
@@ -1420,8 +1439,8 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
             let _ = Mac.probe(16, "drag before=${Mac.box_x().to_i64()},${Mac.box_y().to_i64()}")
             let _ = Mac.probe(14, "down 4,24")
         }
-        235 => { let _ = Mac.probe(14, "move 44,44") }
-        238 => { let _ = Mac.probe(14, "move 44,44") }
+        235 => { let _ = Mac.probe(14, "move 44,4") }
+        238 => { let _ = Mac.probe(14, "move 44,4") }
         241 => { let _ = Mac.probe(14, "up 4,24") }
         245 => { let _ = Mac.probe(16, "drag after=${Mac.box_x().to_i64()},${Mac.box_y().to_i64()}") }
         250 => {
@@ -1439,16 +1458,16 @@ priv fn play_look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs 
             s.words_pinned = true
             sync_box_words(mut s)
         }
-        294 => { let _ = Mac.probe(15, "SHOT out_listening_pinned") }
-        312 => {
+        304 => { let _ = Mac.probe(15, "SHOT out_listening_pinned") }
+        322 => {
             s.recording = false
             s.words_pinned = false
             s.dragging_box = true
             s.landing = true
             sync_box_words(mut s)
-            say(s, "SHOT landing")
         }
-        330 => { s.dragging_box = false; s.landing = false; s.out = false; cmds.quit() }
+        345 => { say(s, "SHOT landing") }
+        365 => { s.dragging_box = false; s.landing = false; s.out = false; cmds.quit() }
         _ => {}
     }
 }
