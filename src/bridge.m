@@ -5,9 +5,8 @@
 #include <signal.h>
 #include <unistd.h>
 #include "bridge.h"
+#import "events.h"
 
-static int g_pipe[2] = {-1, -1};
-static NSMutableArray<NSString *> *g_events;
 static NSWindow *g_win;
 static NSScrollView *g_scroll;
 static NSTextView *g_page;
@@ -71,21 +70,6 @@ static void layout_page_insets(void);
 static void post_sel_if_changed(void);
 static NSView *g_margin_view;
 
-void nb_post(NSString *name) {
-    [g_events addObject:name];
-    (void)!write(g_pipe[1], "x", 1);
-}
-
-int32_t nb_wake_fd(void) {
-    if (g_pipe[0] < 0) {
-        g_events = [NSMutableArray new];
-        if (pipe(g_pipe)) return -1;
-        fcntl(g_pipe[0], F_SETFL, O_NONBLOCK);
-        fcntl(g_pipe[1], F_SETFL, O_NONBLOCK);
-    }
-    return g_pipe[0];
-}
-
 static int64_t give(NSString *s, uint8_t *buf, size_t len) {
     NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
     if (d.length > len) return -2;
@@ -95,15 +79,6 @@ static int64_t give(NSString *s, uint8_t *buf, size_t len) {
 
 static NSString *take(const uint8_t *s, size_t n) {
     return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @"";
-}
-
-int64_t nb_next_event(uint8_t *buf, size_t len) {
-    char c[256];
-    while (read(g_pipe[0], c, sizeof c) > 0) {}
-    NSString *e = g_events.firstObject;
-    if (!e) return -1;
-    [g_events removeObjectAtIndex:0];
-    return give(e, buf, len);
 }
 
 static NSFont *base_font(void) { return [NSFont systemFontOfSize:16]; }
@@ -1300,8 +1275,6 @@ static void watch_drags(void) {
         return ours ? carry(e) : e;
     }));
 }
-int64_t nb_now_ms(void) { return (int64_t)(NSProcessInfo.processInfo.systemUptime * 1000.0); }
-
 int32_t nb_page_open(void) { return (g_win && g_win.isVisible && !g_win.isMiniaturized) ? 1 : 0; }
 float nb_page_x(void) { return g_win ? (float)g_win.frame.origin.x : 0.0f; }
 float nb_page_y(void) { return g_win ? (float)g_win.frame.origin.y : 0.0f; }
@@ -1645,11 +1618,6 @@ int32_t nb_front(void) {
     return 0;
 }
 
-int32_t nb_wait(uint32_t ms) {
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:ms / 1000.0]];
-    return 0;
-}
-
 // Changes the live note without moving the person's cursor or selection.
 static void change(NSRange r, NSAttributedString *with) {
     bool shown = g_page.textStorage == g_live;
@@ -1936,8 +1904,3 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
     }
     return 0;
 }
-
-int64_t nb_now(void) { return (int64_t)NSDate.date.timeIntervalSince1970; }
-
-// Ends at once. A normal exit waits for the threads that still read from the speech helpers, and can wait forever.
-int32_t nb_leave(void) { fflush(stderr); _exit(0); }
