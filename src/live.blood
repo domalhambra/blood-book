@@ -172,7 +172,7 @@ pub fn Live.correct(mut l: Live, at: u64, text: str, marks: Vec<Mark>) -> Correc
 }
 
 /// The larger model sometimes skips most of a phrase. Losing words is worse than a misspelling.
-priv fn cut_short(text: str, had: u64) -> bool { had > 4 && split(text).len() * 10 < had * 6 }
+pub fn cut_short(text: str, had: u64) -> bool { had > 4 && split(text).len() * 10 < had * 6 }
 
 pub fn copy_words(from: Vec<Word>) -> Vec<Word> {
     let out: Vec<Word> = []

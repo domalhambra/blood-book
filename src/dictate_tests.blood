@@ -1,0 +1,153 @@
+namespace notebook
+
+test "dictate short press under 300 ms cancels" {
+    let d = Dict {}
+    let a1 = d.down(1000)
+    assert a1 == [.Start] && d.stage is .Held
+    let a2 = d.up(1200, 250)
+    assert a2 == [.Cancel] && d.stage is .Off
+}
+
+test "dictate normal hold, quick words, accurate correction and delivery" {
+    let d = Dict {}
+    assert d.down(1000) == [.Start]
+    assert d.hear("P 0 1200 Can we see", 1500) == []
+    assert d.live_words() == "Can we see"
+    assert d.hear("F 0 2400 Can we see the barn?", 2500) == []
+    assert d.settled_words() == "Can we see the barn?" && d.live_words() == ""
+    let up_acts = d.up(3000, 2600)
+    assert up_acts == [.Stop, .Fix { from: 0, to: 2600 }]
+    assert d.stage is .Reading
+    let fin = d.hear("C 0 Can we see the barn before four?", 3400)
+    assert fin == [.Deliver { text: "Can we see the barn before four?" }]
+    assert d.stage is .Off
+}
+
+test "dictate splits stretches past 22 s and never asks over 28 s" {
+    let d = Dict {}
+    let _ = d.down(0)
+    // Phrase 1: 0..10s, Phrase 2: 10..20s, Phrase 3: 20..25s (> 22s from 0)
+    assert d.hear("F 0 10000 First café.", 10000) == []
+    assert d.hear("F 10000 20000 Second “quote”.", 20000) == []
+    let split_acts = d.hear("F 20000 25000 Third ☕️.", 25000)
+    assert split_acts == [.Fix { from: 0, to: 20000 }]
+    // Release at 30 s: second stretch is 20..30s (10 s)
+    let up_acts = d.up(30000, 30000)
+    assert up_acts == [.Stop, .Fix { from: 20000, to: 30000 }]
+    assert d.hear("C 0 First café. Second “quote”.", 30200) == []
+    let done = d.hear("C 20000 Third ☕️!", 30400)
+    assert done == [.Deliver { text: "First café. Second “quote”. Third ☕️!" }]
+}
+
+test "dictate single phrase over 22 s closes at its own end" {
+    let d = Dict {}
+    let _ = d.down(0)
+    let acts = d.hear("F 0 24000 One very long sentence without a pause.", 24000)
+    assert acts == [.Fix { from: 0, to: 24000 }]
+    assert d.open_from == 24000
+}
+
+test "dictate cut_short or empty accurate reading falls back to quick words" {
+    let d = Dict {}
+    let _ = d.down(0)
+    let _ = d.hear("F 0 5000 that is why I always have neg up", 5000)
+    let _ = d.up(5500, 5200)
+    // Accurate model skips most words -> falls back to quick
+    let out = d.hear("C 0 So, uh...", 5800)
+    assert out == [.Deliver { text: "that is why I always have neg up" }]
+
+    // Empty accurate reading -> falls back to quick
+    let d2 = Dict {}
+    let _ = d2.down(0)
+    let _ = d2.hear("F 0 3000 keep these words", 3000)
+    let _ = d2.up(3200, 3000)
+    assert d2.hear("C 0 ", 3500) == [.Deliver { text: "keep these words" }]
+}
+
+test "dictate silence goes to Off on dX even if accurate model hallucinates" {
+    let d = Dict {}
+    let _ = d.down(0)
+    let _ = d.up(2000, 2000)
+    // Accurate model invents words for silence, but quick model never heard anything.
+    assert d.hear("C 0 Thank you for watching.", 2200) == []
+    assert d.stage is .Reading
+    assert d.quick_end(2400) == []
+    assert d.stage is .Off
+}
+
+test "dictate 3 s timeout delivers whatever is there including changing words" {
+    let d = Dict {}
+    let _ = d.down(0)
+    let _ = d.hear("P 0 1500 Still changing “café”", 1500)
+    let _ = d.up(2000, 1800)
+    assert d.tick(4999, false) == []
+    assert d.stage is .Reading
+    let fin = d.tick(5000, false)
+    assert fin == [.Deliver { text: "Still changing “café”" }]
+    assert d.stage is .Off
+}
+
+test "dictate without accurate model waits only for dX" {
+    let d = Dict {}
+    let _ = d.down(0)
+    let _ = d.hear("F 0 2000 Quick words only.", 2000)
+    let _ = d.up(2200, 2000)
+    assert d.no_exact(2300) == []
+    assert d.stage is .Reading
+    assert d.quick_end(2500) == [.Deliver { text: "Quick words only." }]
+    assert d.stage is .Off
+}
+
+test "dictate pressing again while Reading finishes at once and starts new one" {
+    let d = Dict {}
+    let _ = d.down(0)
+    let _ = d.hear("F 0 2000 First thought.", 2000)
+    let _ = d.up(2200, 2000)
+    assert d.stage is .Reading
+    let acts = d.down(2500)
+    assert acts == [.Deliver { text: "First thought." }, .Start]
+    assert d.stage is .Held
+}
+
+test "dictate esc cancels and banner timers respect hover" {
+    let d = Dict {}
+    let _ = d.down(0)
+    assert d.cancel(500) == [.Cancel] && d.stage is .Off
+
+    d.set_typed("Mail", 1000)
+    assert d.tick(5000, true) == [] && d.stage is .Typed { .. }
+    assert d.tick(5000, false) == [] && d.stage is .Off
+
+    d.set_kept(2000)
+    assert d.tick(8999, false) == [] && d.stage is .Kept
+    assert d.tick(9000, true) == [] && d.stage is .Kept
+    assert d.tick(9000, false) == [] && d.stage is .Off
+
+    d.set_ask(3000)
+    assert d.tick(10000, false) == [] && d.stage is .Off
+
+    d.set_trouble("No mic", 4000)
+    assert d.tick(11000, false) == [] && d.stage is .Off
+}
+
+test "tidy removes fillers, repeated small words, fixes start capital, preserves UTF-8" {
+    assert tidy("Um, can we") == "Can we"
+    assert tidy("the, um, barn") == "the barn"
+    assert tidy("Uh, uhm, we we went to to the the café ☕️.") == "We went to the café ☕️."
+    assert tidy("I I think that's that's right.") == "I think that's right."
+    assert tidy("That’s that’s fine.") == "That’s fine."
+    assert tidy("Her summer umbrella has no no error, that that is very very clear.") == "Her summer umbrella has no no error, that that is very very clear."
+    assert tidy("Hello. Erm, how is “café”?") == "Hello. How is “café”?"
+    assert tidy("Yes, um.") == "Yes."
+    assert tidy("ER, a a test") == "A test"
+    assert tidy("um") == ""
+}
+
+test "join_note adds paragraphs with one blank line between" {
+    assert join_note("", "First café ☕️.") == "First café ☕️."
+    assert join_note("   \n ", "First.") == "First."
+    assert join_note("First.", "Second.") == "First.\n\nSecond."
+    assert join_note("First.\n", "Second.") == "First.\n\nSecond."
+    assert join_note("First.\n\n", "Second.") == "First.\n\nSecond."
+    assert join_note("First.", "  ") == "First."
+}

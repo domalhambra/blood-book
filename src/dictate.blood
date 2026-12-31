@@ -1,0 +1,445 @@
+/// Pure rules for dictating into any app: state machine, stretch splitting, tidying and note joining.
+/// No effects in this file; callers run the returned actions.
+namespace notebook
+
+pub const DICT_MIN_MS: u64 = 300u64
+pub const DICT_SOFT_STRETCH_MS: u64 = 22000u64
+pub const DICT_MAX_STRETCH_MS: u64 = 28000u64
+pub const DICT_READ_TIMEOUT_MS: u64 = 3000u64
+pub const DICT_TYPED_SHOW_MS: u64 = 4000u64
+pub const DICT_NOTE_SHOW_MS: u64 = 7000u64
+
+@derive(Eq)
+pub enum DictStage {
+    Off
+    Held
+    Reading
+    Typed { app: str }
+    Kept
+    Ask
+    Trouble { msg: str }
+}
+
+@derive(Eq)
+pub enum DictAct {
+    Start
+    Stop
+    Cancel
+    Fix { from: u64, to: u64 }
+    Deliver { text: str }
+}
+
+pub struct DictPhrase {
+    pub from: u64
+    pub to: u64
+    pub text: str
+}
+
+pub struct DictStretch {
+    pub from: u64
+    pub to: u64
+    pub quick: str
+    pub exact: Option<str> = .None
+    pub done: bool = false
+}
+
+pub struct Dict {
+    pub stage: DictStage = .Off
+    pub stage_at: u64 = 0
+    pub exact_ok: bool = true
+    pub quick_done: bool = false
+    pub heard_any: bool = false
+    pub open_from: u64 = 0
+    pub open_phrases: Vec<DictPhrase> = []
+    pub stretches: Vec<DictStretch> = []
+    pub live_text: str = ""
+}
+
+priv fn push_words(mut acc: str, more: str) {
+    let m = more.trim()
+    if m.len() == 0 { return }
+    if acc.len() > 0 { acc.push(" ") }
+    acc.push(m)
+}
+
+priv fn join_phrases(phrases: Vec<DictPhrase>) -> str {
+    let out = ""
+    for p in phrases { push_words(mut out, p.text) }
+    out
+}
+
+priv fn has_words(text: str) -> bool { split(text).len() > 0 }
+
+priv fn all_stretches_done(d: Dict) -> bool {
+    for st in d.stretches { if !st.done { return false } }
+    true
+}
+
+/// Text shown as settled words in the capsule while dictating.
+pub fn Dict.settled_words(d: Dict) -> str {
+    let out = ""
+    for st in d.stretches {
+        let part = match st.exact {
+            .Some(ex) => if ex.trim().len() > 0 && !cut_short(ex.trim(), split(st.quick).len()) { ex.trim().clone() } else { st.quick.clone() }
+            .None => st.quick.clone()
+        }
+        push_words(mut out, part)
+    }
+    for p in d.open_phrases { push_words(mut out, p.text) }
+    out
+}
+
+/// Text shown as still-changing words in the capsule while dictating.
+pub fn Dict.live_words(d: Dict) -> str { d.live_text.clone() }
+
+/// Combines each stretch's accurate reading (when usable) or quick words into the final text.
+pub fn Dict.result(d: Dict) -> str {
+    let out = ""
+    let last_ix = if d.stretches.len() > 0 { d.stretches.len() - 1 } else { 0 }
+    for i in 0u64..d.stretches.len() {
+        let q = d.stretches[i].quick.clone()
+        if i == last_ix && d.live_text.trim().len() > 0 {
+            push_words(mut q, d.live_text)
+        }
+        let q_count = split(q).len()
+        let chosen = match d.stretches[i].exact {
+            .Some(ex) => {
+                let t = ex.trim()
+                if t.len() > 0 && !cut_short(t, q_count) { t.clone() } else { q }
+            }
+            .None => q
+        }
+        push_words(mut out, chosen)
+    }
+    for p in d.open_phrases { push_words(mut out, p.text) }
+    if d.stretches.len() == 0 && d.live_text.trim().len() > 0 {
+        push_words(mut out, d.live_text)
+    }
+    out
+}
+
+priv fn reset_run(mut d: Dict, move stage: DictStage, now_ms: u64) {
+    d.stage = move stage
+    d.stage_at = now_ms
+    d.exact_ok = true
+    d.quick_done = false
+    d.heard_any = false
+    d.open_from = 0
+    d.open_phrases = []
+    d.stretches = []
+    d.live_text = ""
+}
+
+/// Closes a stretch and returns a Fix action if the accurate model is running.
+priv fn close_stretch(mut d: Dict, from: u64, to: u64, quick: str) -> Option<DictAct> {
+    let done = !d.exact_ok
+    d.stretches.push(DictStretch { from, to, quick: quick.clone(), exact: .None, done })
+    if d.exact_ok && to > from { .Some(.Fix { from, to }) } else { .None }
+}
+
+/// Checks if a `Reading` dictation is ready to finish.
+priv fn maybe_finish(mut d: Dict, now_ms: u64) -> Vec<DictAct> {
+    if !(d.stage is .Reading) { return [] }
+    if d.quick_done && !d.heard_any {
+        reset_run(mut d, .Off, now_ms)
+        return []
+    }
+    let timed_out = now_ms >= d.stage_at + DICT_READ_TIMEOUT_MS
+    let ready = if d.exact_ok {
+        (d.heard_any && all_stretches_done(d)) || timed_out
+    } else {
+        d.quick_done || timed_out
+    }
+    if !ready { return [] }
+    if !d.heard_any {
+        reset_run(mut d, .Off, now_ms)
+        return []
+    }
+    let text = d.result()
+    if text.len() == 0 {
+        reset_run(mut d, .Off, now_ms)
+        return []
+    }
+    reset_run(mut d, .Off, now_ms)
+    [.Deliver { text }]
+}
+
+/// The hold key went down. Pressing again while `Reading` finishes at once with what there is,
+/// then begins the new dictation.
+pub fn Dict.down(mut d: Dict, now_ms: u64) -> Vec<DictAct> {
+    if d.stage is .Held { return [] }
+    let acts: Vec<DictAct> = []
+    if d.stage is .Reading && d.heard_any {
+        let text = d.result()
+        if text.len() > 0 { acts.push(.Deliver { text }) }
+    }
+    reset_run(mut d, .Held, now_ms)
+    acts.push(.Start)
+    acts
+}
+
+/// The hold key was released after `sound_ms` ms of recorded audio.
+pub fn Dict.up(mut d: Dict, now_ms: u64, sound_ms: u64) -> Vec<DictAct> {
+    if !(d.stage is .Held) { return [] }
+    if sound_ms < DICT_MIN_MS {
+        reset_run(mut d, .Off, now_ms)
+        return [.Cancel]
+    }
+    let acts: Vec<DictAct> = [.Stop]
+    d.stage = .Reading
+    d.stage_at = now_ms
+    // Close the remaining open stretch, never asking for more than 28 s at once unless one phrase is longer.
+    let from = d.open_from
+    let quick = join_phrases(d.open_phrases)
+    let last_phrase_end: u64 = if d.open_phrases.len() > 0 { d.open_phrases[d.open_phrases.len() - 1].to } else { 0 }
+    d.open_phrases = []
+    let end = if sound_ms > from { sound_ms } else if last_phrase_end > from { last_phrase_end } else { from }
+    if end > from {
+        if end - from > DICT_MAX_STRETCH_MS {
+            if last_phrase_end > from && last_phrase_end < end {
+                if close_stretch(mut d, from, last_phrase_end, quick) is .Some(a) { acts.push(move a) }
+                from = last_phrase_end
+                quick = ""
+            }
+            while end - from > DICT_MAX_STRETCH_MS {
+                let cut = from + DICT_MAX_STRETCH_MS
+                if close_stretch(mut d, from, cut, quick) is .Some(a) { acts.push(move a) }
+                from = cut
+                quick = ""
+            }
+        }
+        if end > from {
+            if close_stretch(mut d, from, end, quick) is .Some(a) { acts.push(move a) }
+            d.open_from = end
+        }
+    } else if quick.len() > 0 {
+        d.stretches.push(DictStretch { from, to: end, quick, exact: .None, done: true })
+    }
+    for a in move maybe_finish(mut d, now_ms) { acts.push(move a) }
+    acts
+}
+
+/// Esc was pressed while dictating.
+pub fn Dict.cancel(mut d: Dict, now_ms: u64) -> Vec<DictAct> {
+    if !(d.stage is .Held || d.stage is .Reading) { return [] }
+    reset_run(mut d, .Off, now_ms)
+    [.Cancel]
+}
+
+/// A `P`, `F`, or `C` line from the speech engines (with the leading `d` already stripped).
+pub fn Dict.hear(mut d: Dict, line: str, now_ms: u64) -> Vec<DictAct> {
+    if !(d.stage is .Held || d.stage is .Reading) { return [] }
+    let .Some(h) = heard(line) else { return [] }
+    if h.kind == 67u8 {
+        // Accurate reading `C from text`
+        for st in mut d.stretches {
+            if st.from == h.at && !st.done {
+                st.exact = .Some(h.text.clone())
+                st.done = true
+                break
+            }
+        }
+        return maybe_finish(mut d, now_ms)
+    }
+    if h.kind == 80u8 {
+        // Changing phrase `P from to text`
+        d.live_text = h.text.clone()
+        if has_words(h.text) { d.heard_any = true }
+        return maybe_finish(mut d, now_ms)
+    }
+    if h.kind == 70u8 {
+        // Finished phrase `F from to text`
+        d.live_text = ""
+        if has_words(h.text) { d.heard_any = true }
+        if d.stage is .Reading {
+            if d.stretches.len() > 0 {
+                // Attach to the stretch that covers this phrase (usually the last one).
+                let target = d.stretches.len() - 1
+                for i in 0u64..d.stretches.len() {
+                    if h.at >= d.stretches[i].from && h.at < d.stretches[i].to { target = i; break }
+                }
+                push_words(mut d.stretches[target].quick, h.text)
+            } else {
+                d.open_phrases.push(DictPhrase { from: h.at, to: h.to, text: h.text })
+            }
+            return maybe_finish(mut d, now_ms)
+        }
+        // While Held: split if this F ends more than 22 s after the open stretch began.
+        let acts: Vec<DictAct> = []
+        if h.to > d.open_from + DICT_SOFT_STRETCH_MS {
+            if d.open_phrases.len() > 0 {
+                let prev_to = d.open_phrases[d.open_phrases.len() - 1].to
+                let q = join_phrases(d.open_phrases)
+                d.open_phrases = []
+                if close_stretch(mut d, d.open_from, prev_to, q) is .Some(a) { acts.push(move a) }
+                d.open_from = if h.at < prev_to { h.at } else { prev_to }
+            }
+            if h.to > d.open_from + DICT_SOFT_STRETCH_MS {
+                // Single phrase longer than 22 s: close it at its own end.
+                if close_stretch(mut d, d.open_from, h.to, h.text) is .Some(a) { acts.push(move a) }
+                d.open_from = h.to
+                return acts
+            }
+        }
+        d.open_phrases.push(DictPhrase { from: h.at, to: h.to, text: h.text })
+        return acts
+    }
+    []
+}
+
+/// The quick engine has finished (`dX`).
+pub fn Dict.quick_end(mut d: Dict, now_ms: u64) -> Vec<DictAct> {
+    if !(d.stage is .Held || d.stage is .Reading) { return [] }
+    d.quick_done = true
+    maybe_finish(mut d, now_ms)
+}
+
+/// The accurate model is unavailable (`nb_dict_fix` returned -1, or `dN` arrived).
+pub fn Dict.no_exact(mut d: Dict, now_ms: u64) -> Vec<DictAct> {
+    if !(d.stage is .Held || d.stage is .Reading) { return [] }
+    d.exact_ok = false
+    for st in mut d.stretches { st.done = true }
+    maybe_finish(mut d, now_ms)
+}
+
+/// Periodic tick: enforces the 3 s reading limit and the 4 s / 7 s banner dismissal timers.
+pub fn Dict.tick(mut d: Dict, now_ms: u64, hovering: bool) -> Vec<DictAct> {
+    match d.stage {
+        .Reading => maybe_finish(mut d, now_ms)
+        .Typed { .. } => {
+            if !hovering && now_ms >= d.stage_at + DICT_TYPED_SHOW_MS { d.stage = .Off }
+            []
+        }
+        .Kept | .Ask | .Trouble { .. } => {
+            if !hovering && now_ms >= d.stage_at + DICT_NOTE_SHOW_MS { d.stage = .Off }
+            []
+        }
+        _ => []
+    }
+}
+
+pub fn Dict.set_typed(mut d: Dict, app: str, now_ms: u64) { d.stage = .Typed { app: app.clone() }; d.stage_at = now_ms }
+pub fn Dict.set_kept(mut d: Dict, now_ms: u64) { d.stage = .Kept; d.stage_at = now_ms }
+pub fn Dict.set_ask(mut d: Dict, now_ms: u64) { d.stage = .Ask; d.stage_at = now_ms }
+pub fn Dict.set_trouble(mut d: Dict, msg: str, now_ms: u64) { reset_run(mut d, .Trouble { msg: msg.clone() }, now_ms) }
+pub fn Dict.dismiss(mut d: Dict) { d.stage = .Off }
+
+// ---------------------------------------------------------------------------
+// Tidying and note joining
+// ---------------------------------------------------------------------------
+
+priv fn is_ascii_upper(b: u8) -> bool { b >= 65u8 && b <= 90u8 }
+priv fn is_ascii_lower(b: u8) -> bool { b >= 97u8 && b <= 122u8 }
+
+priv fn ascii_lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for b in std.bytes.of_str(s) {
+        out.push_byte(if is_ascii_upper(b) { b + 32u8 } else { b })
+    }
+    std.bytes.Bytes.into_str(move out) ?? s.clone()
+}
+
+priv fn cap_first(w: str) -> str {
+    if w.len() == 0 || !is_ascii_lower(w.byte(0)) { return w.clone() }
+    let first = std.text.from_utf8_slice([w.byte(0) - 32u8]) catch { std.Malformed { .. } => { return w.clone() } }
+    "$first${w[1..w.len()]}"
+}
+
+priv fn is_filler_base(low: str) -> bool {
+    low == "um" || low == "uh" || low == "uhm" || low == "erm" || low == "er"
+}
+
+priv fn is_small_word(low: str) -> bool {
+    low == "the" || low == "a" || low == "an" || low == "i" || low == "to" || low == "of"
+        || low == "and" || low == "in" || low == "is" || low == "it" || low == "we"
+        || low == "you" || low == "my" || low == "on" || low == "for" || low == "but"
+        || low == "so" || low == "with" || low == "that's" || low == "that\u{2019}s"
+}
+
+/// Splits trailing sentence/clause punctuation (`,`, `.`, `?`, `!`, `;`, `:`) from a token.
+priv fn split_trail(w: str) -> (str, str) {
+    let i = w.len()
+    while i > 0 {
+        let b = w.byte(i - 1)
+        if b == 44u8 || b == 46u8 || b == 63u8 || b == 33u8 || b == 59u8 || b == 58u8 { i -= 1 } else { break }
+    }
+    (w[0..i].clone(), w[i..w.len()].clone())
+}
+
+priv fn strip_trailing_comma(w: str) -> str {
+    if w.len() > 0 && w.byte(w.len() - 1) == 44u8 { w[0..w.len() - 1].clone() } else { w.clone() }
+}
+
+/// Removes whole-word fillers ("um", "uh", "uhm", "erm", "er" in any case) with their commas,
+/// collapses repeated small words, and restores capitalization when a capitalized filler is removed.
+pub fn tidy(text: str) -> str {
+    let raw = split(text)
+    if raw.len() == 0 { return "" }
+    // Pass 1: drop filler words and commas belonging to them.
+    let kept: Vec<str> = []
+    let need_cap = false
+    for tok in raw {
+        let (base, trail) = split_trail(tok)
+        let low = ascii_lower_str(base)
+        if is_filler_base(low) {
+            if base.len() > 0 && is_ascii_upper(base.byte(0)) && kept.len() == 0 {
+                need_cap = true
+            } else if base.len() > 0 && is_ascii_upper(base.byte(0)) && kept.len() > 0 {
+                let prev = kept[kept.len() - 1]
+                let n = prev.len()
+                if n > 0 && (prev.byte(n - 1) == 46u8 || prev.byte(n - 1) == 63u8 || prev.byte(n - 1) == 33u8) {
+                    need_cap = true
+                }
+            }
+            // If the previous word ended with a comma, it belonged to this filler: remove it.
+            if kept.len() > 0 {
+                let last_i = kept.len() - 1
+                let prev = kept[last_i].clone()
+                if prev.len() > 0 && prev.byte(prev.len() - 1) == 44u8 {
+                    let clean = strip_trailing_comma(prev)
+                    // If the filler itself ended the sentence (e.g. "yes, um."), keep that end mark.
+                    if trail.len() > 0 && trail.byte(0) != 44u8 {
+                        kept[last_i] = "$clean$trail"
+                    } else {
+                        kept[last_i] = clean
+                    }
+                }
+            }
+            continue
+        }
+        let w = if need_cap { need_cap = false; cap_first(tok) } else { tok.clone() }
+        kept.push(w)
+    }
+
+    // Pass 2: collapse repeated small words ("the the", "I I", "to to").
+    let out: Vec<str> = []
+    for tok in kept {
+        if out.len() > 0 {
+            let prev_i = out.len() - 1
+            let (p_base, p_trail) = split_trail(out[prev_i])
+            let (c_base, c_trail) = split_trail(tok)
+            if p_trail.len() == 0 && p_base.len() > 0 {
+                let p_low = ascii_lower_str(p_base)
+                let c_low = ascii_lower_str(c_base)
+                if p_low == c_low && is_small_word(p_low) {
+                    if c_trail.len() > 0 { out[prev_i] = "${out[prev_i]}$c_trail" }
+                    continue
+                }
+            }
+        }
+        out.push(tok.clone())
+    }
+
+    let res = ""
+    for w in out { push_words(mut res, w) }
+    res
+}
+
+/// Appends `new` to a day's note as its own paragraph, with one blank line between.
+pub fn join_note(old: str, new: str) -> str {
+    let add = new.trim()
+    if add.len() == 0 { return old.clone() }
+    let base = old.trim_end()
+    if base.len() == 0 { return add.clone() }
+    "$base\n\n$add"
+}
