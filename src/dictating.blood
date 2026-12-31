@@ -69,10 +69,11 @@ pub fn save_dictated(mut s: State, text: str) -> bool needs { Mac, std.sys.Fs } 
     true
 }
 
-/// Saves dictated words or reports failure in the dictation capsule so the words are not lost.
+/// Saves dictated words or copies them to the clipboard and shows `Trouble` so they are not lost.
 priv fn keep_dictated_or_trouble(mut s: State, text: str, now_ms: u64) -> bool needs { Mac, std.sys.Fs } {
     if save_dictated(mut s, text) { return true }
-    fail_dictated_save(mut s.dict.machine, false, now_ms)
+    let copied = Mac.copy_text(text) == 0
+    fail_dictated_save(mut s.dict.machine, copied, now_ms)
     false
 }
 

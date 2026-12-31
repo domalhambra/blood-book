@@ -101,6 +101,7 @@ extern service Mac {
     fn parts(which: i32) -> i64 = "nb_parts";
     fn parts_get(mut buf: [u8]) -> i64 = "nb_parts_get";
     fn clip(s: [u8]) -> i32 = "nb_clip";
+    fn copy_text(s: [u8]) -> i32 = "nb_copy_text";
     fn source_get(note: [u8], mut buf: [u8]) -> i64 = "nb_source_get";
     fn source_set(note: [u8], s: [u8]) -> i32 = "nb_source_set";
     fn send(parts: [u8], title: [u8], note: [u8]) -> i32 = "nb_send";
