@@ -151,3 +151,16 @@ test "join_note adds paragraphs with one blank line between" {
     assert join_note("First.\n\n", "Second.") == "First.\n\nSecond."
     assert join_note("First.", "  ") == "First."
 }
+
+test "words turn solid once two readings agree on them" {
+    let d = Dict {}
+    let _ = d.down(0)
+    let _ = d.hear("P 0 400 Can we", 400)
+    assert d.settled_words() == "" && d.live_words() == "Can we"
+    let _ = d.hear("P 0 800 Can we see the café", 800)
+    assert d.settled_words() == "Can we" && d.live_words() == "see the café"
+    let _ = d.hear("P 0 1200 Can we, see the café before", 1200)
+    assert d.settled_words() == "Can we, see the" && d.live_words() == "café before"
+    let _ = d.hear("F 0 1600 Can we see the café before four?", 1600)
+    assert d.settled_words() == "Can we see the café before four?" && d.live_words() == ""
+}

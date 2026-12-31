@@ -942,6 +942,7 @@ priv fn run_dict_acts(mut s: State, move acts: Vec<DictAct>, now_ms: u64) needs 
 
 priv fn mac_event(mut s: State, name: str) needs { Mac, std.sys.Fs } {
     if name == "key down" {
+        s.box_hover = false
         let now_ms = Mac.now_ms().to_u64()
         let acts = s.dict.down(now_ms)
         run_dict_acts(mut s, move acts, now_ms)

@@ -53,6 +53,8 @@ pub struct Dict {
     pub open_phrases: Vec<DictPhrase> = []
     pub stretches: Vec<DictStretch> = []
     pub live_text: str = ""
+    /// How many words at the start of `live_text` have stayed the same since the reading before.
+    pub steady: u64 = 0
 }
 
 priv fn push_words(mut acc: str, more: str) {
@@ -86,11 +88,28 @@ pub fn Dict.settled_words(d: Dict) -> str {
         push_words(mut out, part)
     }
     for p in d.open_phrases { push_words(mut out, p.text) }
+    let now = split(d.live_text)
+    for i in 0u64..now.len() { if i < d.steady { push_words(mut out, now[i]) } }
     out
 }
 
 /// Text shown as still-changing words in the capsule while dictating.
-pub fn Dict.live_words(d: Dict) -> str { d.live_text.clone() }
+pub fn Dict.live_words(d: Dict) -> str {
+    let out = ""
+    let now = split(d.live_text)
+    for i in 0u64..now.len() { if i >= d.steady { push_words(mut out, now[i]) } }
+    out
+}
+
+/// Words that two readings in a row agree on, except the last two, which often still change.
+priv fn agreed(was: str, now: str) -> u64 {
+    let a = split(was)
+    let b = split(now)
+    let n: u64 = 0
+    while n < a.len() && n < b.len() && key(a[n]) == key(b[n]) { n += 1 }
+    if n + 2 > b.len() { n = if b.len() > 2 { b.len() - 2 } else { 0 } }
+    n
+}
 
 /// Combines each stretch's accurate reading (when usable) or quick words into the final text.
 pub fn Dict.result(d: Dict) -> str {
@@ -128,6 +147,7 @@ priv fn reset_run(mut d: Dict, move stage: DictStage, now_ms: u64) {
     d.open_phrases = []
     d.stretches = []
     d.live_text = ""
+    d.steady = 0
 }
 
 /// Closes a stretch and returns a Fix action if the accurate model is running.
@@ -243,6 +263,7 @@ pub fn Dict.hear(mut d: Dict, line: str, now_ms: u64) -> Vec<DictAct> {
     }
     if h.kind == 80u8 {
         // Changing phrase `P from to text`
+        d.steady = agreed(d.live_text, h.text)
         d.live_text = h.text.clone()
         if has_words(h.text) { d.heard_any = true }
         return maybe_finish(mut d, now_ms)
@@ -250,6 +271,7 @@ pub fn Dict.hear(mut d: Dict, line: str, now_ms: u64) -> Vec<DictAct> {
     if h.kind == 70u8 {
         // Finished phrase `F from to text`
         d.live_text = ""
+        d.steady = 0
         if has_words(h.text) { d.heard_any = true }
         if d.stage is .Reading {
             if d.stretches.len() > 0 {
