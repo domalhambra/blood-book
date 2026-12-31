@@ -34,6 +34,20 @@ int64_t nb_word_text(uint64_t id, uint8_t *buf, size_t len);
 int32_t nb_word_settle(uint64_t id, uint32_t keep);    // no longer gray; `keep` leaves its number on it
 int32_t nb_live_style(void);
 int32_t nb_turn(uint64_t id, const uint8_t *s, size_t n); // starts a new paragraph just before a word
+// Highlights are `==words==` in the note. A quote's parts are name, time and words, split by bytes 31 and 30.
+int32_t nb_sel(void);                                  // 0 nothing, 1 words are selected, 2 a highlight is
+int32_t nb_light(uint32_t on);                         // highlights the selection, or clears the one there
+int32_t nb_light_count(void);
+int32_t nb_lights_show(void);
+int32_t nb_word_light(uint64_t from, uint64_t to);
+int64_t nb_parts(int32_t which);                       // a highlight by number, or -1 for the selection; gives the size
+int64_t nb_parts_get(uint8_t *buf, size_t len);
+int32_t nb_clip(const uint8_t *s, size_t n);
+int32_t nb_away(void);                                 // 1 while another app is in front
+int32_t nb_drag_box(void);
+int64_t nb_source_get(const uint8_t *note, size_t n, uint8_t *buf, size_t len);
+int32_t nb_source_set(const uint8_t *note, size_t n, const uint8_t *s, size_t m);
+int32_t nb_send(const uint8_t *parts, size_t n, const uint8_t *title, size_t m, const uint8_t *note, size_t k); // notion.m
 int64_t nb_pref_get(uint8_t *buf, size_t len);         // the word list used last
 int32_t nb_pref_set(const uint8_t *s, size_t n);
 int32_t nb_audio_gone(const uint8_t *path, size_t n);  // swaps a note's audio link for a plain line

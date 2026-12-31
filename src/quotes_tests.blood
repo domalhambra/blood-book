@@ -1,0 +1,23 @@
+namespace notebook
+
+test "one speaker is named after the quote" {
+    let p = read_parts("Chris\u{1f}12:40\u{1f}First thought.\u{1e}Chris\u{1f}13:10\u{1f}“Second” one.\u{1e}")
+    assert p.len() == 2
+    assert quote_text(p, "Modern Wisdom") == "> First thought.\n>\n> “Second” one.\n\n— Chris, Modern Wisdom, 12:40"
+}
+
+test "several speakers are named inside it" {
+    let p = read_parts("Ann\u{1f}0:10\u{1f}Why?\u{1e}Ben\u{1f}0:12\u{1f}Because.\u{1e}")
+    assert quote_text(p, "Talk") == "> **Ann:** Why?\n>\n> **Ben:** Because.\n\n— Talk, 0:10"
+}
+
+test "a plain note gives only its name" {
+    assert quote_text(read_parts("\u{1f}\u{1f}Bring the neg in.\u{1e}"), "Window light") == "> Bring the neg in.\n\n— Window light"
+    assert read_parts("").len() == 0
+}
+
+test "the floating box catches what was just said" {
+    let c = Catch { from: 20000, to: 35000 }
+    assert caught(c, 30000, 41000) && caught(c, 10000, 24000) && caught(c, 33000, 35500) && !caught(c, 10000, 22000) && !caught(c, 35000, 40000)
+    assert tail_of("one two three “four”", 14) == "“four”" && tail_of("a b c", 3) == "c"
+}

@@ -338,6 +338,7 @@ int32_t nb_rec_stop(void) {
 }
 
 int32_t nb_rec_seconds(void) { return g_seconds; }
+int32_t nb_rec_ms(void) { __block int32_t ms = 0; if (g_q) dispatch_sync(g_q, ^{ ms = (int32_t)(g_blocks * 100); }); return ms; }
 int32_t nb_rec_heard(void) { return g_heard; }
 
 int32_t nb_play(const uint8_t *path, size_t n, float at) {

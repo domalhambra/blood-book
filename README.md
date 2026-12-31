@@ -9,3 +9,11 @@ Notes are plain Markdown files in `~/Documents/Notebook`.
     ./build.sh          # makes build/Notebook.app
 
 This repository never holds notes, word lists, transcripts or recordings.
+
+## Sending quotes to Notion
+
+Optional. It adds a quote to a Notion database with the properties Title, Status and Who, and only when you press Return on it.
+
+1. In Notion's developer portal, make a connection with an API token, and give it access to that one database.
+2. Save the token in the Keychain as `notebook-notion-token`.
+3. Tell the app which data source to use: `defaults write local.voice-notebook inspiration DATA_SOURCE_ID`

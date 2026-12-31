@@ -17,6 +17,8 @@ static NSString *const kWord = @"notebook.word", *const kSoft = @"notebook.soft"
 // How a character of a speaker label is drawn: 1 not at all, 2 as the gap that lines up the words.
 static NSString *const kHide = @"notebook.hide";
 static const CGFloat MARGIN = 150;
+// `==text==`, on one line.
+static NSString *const kLight = @"==(?=[^=\\s])([^\\n]+?)(?<=[^=\\s])==(?!=)";
 static NSString *const kLabel = @"^(\\[(?:\\d+:)?\\d+:\\d\\d\\]) (\\*\\*)([^*:\\n]+)(:\\*\\*)( ?)";
 static NSTextStorage *g_live;   // the note being written by voice
 static NSUInteger g_at;         // where its next word goes
@@ -76,6 +78,7 @@ static void style(NSTextStorage *ts) {
     [ts beginEditing];
     [ts removeAttribute:NSLinkAttributeName range:all];
     [ts removeAttribute:kHide range:all];
+    [ts removeAttribute:NSBackgroundColorAttributeName range:all];
     [ts addAttributes:base_style() range:all];
     each(@"^(#{1,6})[ \\t]+(.*)$", t, ^(NSTextCheckingResult *m) {
         CGFloat size = MAX(16, 24 - 2 * (CGFloat)[m rangeAtIndex:1].length);
@@ -87,6 +90,11 @@ static void style(NSTextStorage *ts) {
     });
     each(@"^>.*$", t, ^(NSTextCheckingResult *m) {
         [ts addAttribute:NSForegroundColorAttributeName value:NSColor.secondaryLabelColor range:m.range];
+    });
+    each(kLight, t, ^(NSTextCheckingResult *m) {
+        [ts addAttribute:kHide value:@1 range:NSMakeRange(m.range.location, 2)];
+        [ts addAttribute:kHide value:@1 range:NSMakeRange(NSMaxRange(m.range) - 2, 2)];
+        [ts addAttribute:NSBackgroundColorAttributeName value:[NSColor.systemYellowColor colorWithAlphaComponent:0.32] range:[m rangeAtIndex:1]];
     });
     // `[12:04]` at the start of a paragraph plays that moment. `[Audio, ...](file)` plays from the start.
     NSFont *small = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
@@ -129,10 +137,28 @@ static void show_marks(void) {
         while (from.length) {
             NSRange r = [t rangeOfString:w options:NSCaseInsensitiveSearch range:from];
             if (r.location == NSNotFound) break;
-            [lm addTemporaryAttribute:NSBackgroundColorAttributeName value:[NSColor.systemYellowColor colorWithAlphaComponent:0.35] forCharacterRange:r];
+            [lm addTemporaryAttribute:NSBackgroundColorAttributeName value:[NSColor.systemOrangeColor colorWithAlphaComponent:0.4] forCharacterRange:r];
             from = NSMakeRange(NSMaxRange(r), t.length - NSMaxRange(r));
         }
     }
+}
+
+// The words in a range, without highlight marks.
+static NSString *plain(NSString *t, NSRange r) {
+    NSMutableString *s = [[t substringWithRange:r] mutableCopy];
+    NSRange around = [t paragraphRangeForRange:r];
+    NSMutableArray *marks = [NSMutableArray new];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:kLight options:0 error:nil];
+    [re enumerateMatchesInString:t options:0 range:around usingBlock:^(NSTextCheckingResult *m, NSMatchingFlags f, BOOL *stop) {
+        (void)f; (void)stop;
+        [marks addObject:[NSValue valueWithRange:NSMakeRange(m.range.location, 2)]];
+        [marks addObject:[NSValue valueWithRange:NSMakeRange(NSMaxRange(m.range) - 2, 2)]];
+    }];
+    for (NSValue *v in marks.reverseObjectEnumerator) {
+        NSRange cut = NSIntersectionRange(v.rangeValue, r);
+        if (cut.length) [s deleteCharactersInRange:NSMakeRange(cut.location - r.location, cut.length)];
+    }
+    return s;
 }
 
 // A selection as clean Markdown: no times, and names only when more than one person speaks.
@@ -150,12 +176,12 @@ static NSString *clean(NSString *t, NSRange sel) {
         if (m) spoken = true;
         NSUInteger from = MAX(r.location + m.range.length, sel.location), to = MIN(NSMaxRange(r), NSMaxRange(sel));
         if (to <= from) return;
-        NSString *said = [[t substringWithRange:NSMakeRange(from, to - from)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        NSString *said = [plain(t, NSMakeRange(from, to - from)) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
         if (!said.length || [said hasPrefix:@"[Audio"]) return;
         if (name.length) [names addObject:name];
         [parts addObject:@[ name, said ]];
     }];
-    if (!spoken) return [t substringWithRange:sel];
+    if (!spoken) return plain(t, sel);
     NSMutableArray *out = [NSMutableArray new];
     NSString *last = @"";
     for (NSArray *p in parts) {
@@ -187,6 +213,23 @@ static NSPasteboardType const kRaw = @"local.voice-notebook.text";
 - (void)paste:(id)sender {
     NSString *raw = [NSPasteboard.generalPasteboard stringForType:kRaw];
     if (raw) [self insertText:raw replacementRange:self.selectedRange]; else [super paste:sender];
+}
+@end
+
+// Keeps a highlight's color out of the margin where the names are.
+@interface NotebookLayout : NSLayoutManager
+@end
+@implementation NotebookLayout
+- (void)fillBackgroundRectArray:(const NSRect *)rects count:(NSUInteger)n forCharacterRange:(NSRange)r color:(NSColor *)c {
+    NSParagraphStyle *p = r.location < self.textStorage.length ? [self.textStorage attribute:NSParagraphStyleAttributeName atIndex:r.location effectiveRange:NULL] : nil;
+    CGFloat left = p.headIndent > 0 && [self.textStorage attribute:NSBackgroundColorAttributeName atIndex:r.location effectiveRange:NULL] ? g_page.textContainerOrigin.x + g_page.textContainer.lineFragmentPadding + p.headIndent : 0;
+    NSRect *q = malloc(n * sizeof *q);
+    for (NSUInteger i = 0; i < n; i++) {
+        q[i] = rects[i];
+        if (q[i].origin.x < left) { q[i].size.width = MAX(0, NSMaxX(q[i]) - left); q[i].origin.x = left; }
+    }
+    [super fillBackgroundRectArray:q count:n forCharacterRange:r color:c];
+    free(q);
 }
 @end
 
@@ -289,6 +332,263 @@ static void ask_name(NSUInteger at) {
     [n.field selectText:nil];
 }
 
+// ---- Highlights
+
+static void change(NSRange r, NSAttributedString *with);
+
+// Where a paragraph's own words begin: after a time, a name, a heading mark or a bullet.
+static NSRange body_of(NSString *t, NSRange para) {
+    NSRegularExpression *lead = [NSRegularExpression regularExpressionWithPattern:@"^(?:\\[(?:\\d+:)?\\d+:\\d\\d\\] ?(?:\\*\\*[^*:\\n]+:\\*\\* ?)?|#{1,6}[ \\t]+|>[ \\t]*|[-*+][ \\t]+|\\d+\\.[ \\t]+)" options:0 error:nil];
+    NSString *line = [t substringWithRange:para];
+    NSUInteger n = [line stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet].length;
+    if ([line hasPrefix:@"[Audio"] || [line hasPrefix:@"(Audio deleted)"]) return NSMakeRange(para.location, 0);
+    NSUInteger skip = [lead firstMatchInString:line options:0 range:NSMakeRange(0, n)].range.length;
+    return NSMakeRange(para.location + skip, n - skip);
+}
+
+// The highlighted words in a range, without their marks.
+static NSArray<NSValue *> *lights(NSString *t, NSRange in) {
+    NSMutableArray *a = [NSMutableArray new];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:kLight options:0 error:nil];
+    [re enumerateMatchesInString:t options:0 range:in usingBlock:^(NSTextCheckingResult *m, NSMatchingFlags f, BOOL *stop) { (void)f; (void)stop; [a addObject:[NSValue valueWithRange:[m rangeAtIndex:1]]]; }];
+    return a;
+}
+
+static NSRange trimmed(NSString *t, NSRange r) {
+    NSCharacterSet *w = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    while (r.length && [w characterIsMember:[t characterAtIndex:r.location]]) { r.location++; r.length--; }
+    while (r.length && [w characterIsMember:[t characterAtIndex:NSMaxRange(r) - 1]]) r.length--;
+    return r;
+}
+
+// Edits marks. By hand it can be undone; from the floating box it must not move the cursor.
+static void put_marks(NSTextStorage *ts, NSArray<NSArray *> *edits, bool by_hand) {
+    NSArray *order = [edits sortedArrayUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+        NSRange x = [a[0] rangeValue], y = [b[0] rangeValue];
+        if (x.location != y.location) return x.location > y.location ? NSOrderedAscending : NSOrderedDescending;
+        return x.length > y.length ? NSOrderedAscending : x.length < y.length ? NSOrderedDescending : NSOrderedSame;
+    }];
+    for (NSArray *e in order) {
+        if (by_hand) swap([e[0] rangeValue], e[1]);
+        else if (ts == g_live) change([e[0] rangeValue], [[NSAttributedString alloc] initWithString:e[1] attributes:base_style()]);
+    }
+}
+
+static void light_up(NSTextStorage *ts, NSRange sel, bool by_hand) {
+    NSString *t = [ts.string copy];
+    NSMutableArray *edits = [NSMutableArray new];
+    [t enumerateSubstringsInRange:[t paragraphRangeForRange:sel] options:NSStringEnumerationByParagraphs usingBlock:^(NSString *line, NSRange para, NSRange e, BOOL *stop) {
+        (void)line; (void)e; (void)stop;
+        NSRange r = trimmed(t, NSIntersectionRange(sel, body_of(t, para)));
+        if (!r.length) return;
+        // Join with highlights it touches, or that only a space separates.
+        for (NSValue *v in lights(t, para)) {
+            NSRange old = v.rangeValue;
+            NSUInteger a = old.location - 2, z = NSMaxRange(old) + 2;
+            NSUInteger lo = MIN(r.location, a), hi = MAX(NSMaxRange(r), z);
+            bool apart = z < r.location ? trimmed(t, NSMakeRange(z, r.location - z)).length > 0 : NSMaxRange(r) < a && trimmed(t, NSMakeRange(NSMaxRange(r), a - NSMaxRange(r))).length > 0;
+            if (apart) continue;
+            NSUInteger from = lo == a ? old.location : r.location, to = hi == z ? NSMaxRange(old) : NSMaxRange(r);
+            r = NSMakeRange(from, to - from);
+            [edits addObject:@[ [NSValue valueWithRange:NSMakeRange(a, 2)], @"" ]];
+            [edits addObject:@[ [NSValue valueWithRange:NSMakeRange(z - 2, 2)], @"" ]];
+        }
+        [edits addObject:@[ [NSValue valueWithRange:NSMakeRange(r.location, 0)], @"==" ]];
+        [edits addObject:@[ [NSValue valueWithRange:NSMakeRange(NSMaxRange(r), 0)], @"==" ]];
+    }];
+    put_marks(ts, edits, by_hand);
+}
+
+// Highlights in reading order. One that runs on into the next paragraph counts once.
+static NSArray<NSValue *> *groups(NSString *t) {
+    NSMutableArray *out = [NSMutableArray new];
+    NSRegularExpression *join = [NSRegularExpression regularExpressionWithPattern:@"^==\\s*\\n\\s*(?:\\[(?:\\d+:)?\\d+:\\d\\d\\] ?(?:\\*\\*[^*:\\n]+:\\*\\* ?)?)?==$" options:0 error:nil];
+    for (NSValue *v in lights(t, NSMakeRange(0, t.length))) {
+        NSRange r = v.rangeValue, last = [out.lastObject rangeValue];
+        if (out.count) {
+            NSString *gap = [t substringWithRange:NSMakeRange(NSMaxRange(last), r.location - NSMaxRange(last))];
+            if ([join firstMatchInString:gap options:0 range:NSMakeRange(0, gap.length)]) {
+                out[out.count - 1] = [NSValue valueWithRange:NSUnionRange(last, r)];
+                continue;
+            }
+        }
+        [out addObject:v];
+    }
+    return out;
+}
+
+// The highlight under the cursor or touched by the selection, or -1.
+static NSInteger light_at(NSRange sel) {
+    NSArray *g = groups(g_page.string);
+    for (NSUInteger i = 0; i < g.count; i++) {
+        NSRange r = [g[i] rangeValue];
+        if (sel.location <= NSMaxRange(r) + 2 && NSMaxRange(sel) + 2 >= r.location) return (NSInteger)i;
+    }
+    return -1;
+}
+
+static int g_sel;
+int32_t nb_sel(void) {
+    NSRange r = g_page.selectedRange;
+    if (!g_page.editable) return 0;
+    if (light_at(r) >= 0) return 2;
+    return r.length > 0;
+}
+
+int32_t nb_light(uint32_t on) {
+    NSRange sel = g_page.selectedRange;
+    if (on) {
+        if (!sel.length) return -1;
+        light_up(g_page.textStorage, sel, true);
+        g_page.selectedRange = NSMakeRange(MIN(NSMaxRange(sel), g_page.string.length), 0);
+        return 0;
+    }
+    NSInteger i = light_at(sel);
+    if (i < 0) return -1;
+    NSMutableArray *edits = [NSMutableArray new];
+    for (NSValue *v in lights(g_page.string, [g_page.string paragraphRangeForRange:[groups(g_page.string)[(NSUInteger)i] rangeValue]])) {
+        NSRange r = v.rangeValue;
+        if (!NSIntersectionRange(r, [groups(g_page.string)[(NSUInteger)i] rangeValue]).length) continue;
+        [edits addObject:@[ [NSValue valueWithRange:NSMakeRange(r.location - 2, 2)], @"" ]];
+        [edits addObject:@[ [NSValue valueWithRange:NSMakeRange(NSMaxRange(r), 2)], @"" ]];
+    }
+    put_marks(g_page.textStorage, edits, true);
+    return 0;
+}
+int32_t nb_light_count(void) { return (int32_t)groups(g_page.string ?: @"").count; }
+
+static NSString *g_parts;
+static NSArray<NSArray<NSString *> *> *parts_in(NSString *t, NSRange sel) {
+    NSMutableArray *a = [NSMutableArray new];
+    NSRegularExpression *label = [NSRegularExpression regularExpressionWithPattern:@"^\\[((?:\\d+:)?\\d+:\\d\\d)\\](?: \\*\\*([^*:\\n]+):\\*\\*)?" options:0 error:nil];
+    [t enumerateSubstringsInRange:[t paragraphRangeForRange:sel] options:NSStringEnumerationByParagraphs usingBlock:^(NSString *line, NSRange para, NSRange e, BOOL *stop) {
+        (void)e; (void)stop;
+        NSRange r = NSIntersectionRange(sel, body_of(t, para));
+        if (!r.length) return;
+        NSString *said = [plain(t, r) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (!said.length) return;
+        NSTextCheckingResult *m = [label firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
+        NSString *time = m ? [line substringWithRange:[m rangeAtIndex:1]] : @"", *name = m && [m rangeAtIndex:2].length ? [line substringWithRange:[m rangeAtIndex:2]] : @"";
+        [a addObject:@[ name, time, said ]];
+    }];
+    return a;
+}
+int64_t nb_parts(int32_t which) {
+    NSArray *g = groups(g_page.string);
+    NSRange r = g_page.selectedRange;
+    if (which < 0 && !r.length) which = (int32_t)light_at(r);
+    if (which >= (int32_t)g.count) return -1;
+    if (which >= 0) r = [g[(NSUInteger)which] rangeValue];
+    if (!r.length) return -1;
+    NSMutableString *s = [NSMutableString new];
+    for (NSArray *p in parts_in(g_page.string, r)) [s appendFormat:@"%@\x1f%@\x1f%@\x1e", p[0], p[1], p[2]];
+    g_parts = s;
+    return (int64_t)[s lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+}
+int64_t nb_parts_get(uint8_t *buf, size_t len) { return give(g_parts ?: @"", buf, len); }
+int32_t nb_clip(const uint8_t *s, size_t n) {
+    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) { fprintf(stderr, "clipboard: %s\n", [take(s, n) stringByReplacingOccurrencesOfString:@"\n" withString:@"⏎"].UTF8String); return 0; } // a test must not touch the real one
+    [NSPasteboard.generalPasteboard clearContents];
+    return [NSPasteboard.generalPasteboard setString:take(s, n) forType:NSPasteboardTypeString] ? 0 : -1;
+}
+
+// The list of this note's highlights.
+@interface Lights : NSViewController
+@property (weak) NSPopover *pop;
+@end
+static NSPopover *g_lights;
+@implementation Lights
+- (void)loadView {
+    NSString *t = g_page.string;
+    NSMutableArray *rows = [NSMutableArray new];
+    NSUInteger i = 0;
+    for (NSValue *v in groups(t)) {
+        NSArray<NSArray<NSString *> *> *parts = parts_in(t, v.rangeValue);
+        NSMutableArray *said = [NSMutableArray new];
+        for (NSArray *p in parts) [said addObject:p[2]];
+        NSTextField *words = [NSTextField wrappingLabelWithString:[said componentsJoinedByString:@" "]];
+        words.maximumNumberOfLines = 3;
+        words.cell.truncatesLastVisibleLine = YES;
+        words.selectable = NO;
+        words.preferredMaxLayoutWidth = 340;
+        [words.widthAnchor constraintEqualToConstant:340].active = YES;
+        NSString *who = parts.count ? [[@[ parts[0][0], parts[0][1] ] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]] componentsJoinedByString:@", "] : @"";
+        NSMutableArray *line = [NSMutableArray new];
+        if (who.length) [line addObject:small_text(who)];
+        for (NSString *title in @[ @"Show", @"Copy quote", @"Inspiration" ]) {
+            NSButton *b = [NSButton buttonWithTitle:title target:self action:@selector(act:)];
+            b.controlSize = NSControlSizeSmall;
+            b.font = [NSFont systemFontOfSize:11];
+            b.tag = (NSInteger)i;
+            [line addObject:b];
+        }
+        NSStackView *row = [NSStackView stackViewWithViews:@[ words, [NSStackView stackViewWithViews:line] ]];
+        row.orientation = NSUserInterfaceLayoutOrientationVertical;
+        row.alignment = NSLayoutAttributeLeading;
+        row.spacing = 5;
+        [rows addObject:row];
+        i++;
+    }
+    if (!rows.count) [rows addObject:small_text(@"No highlights yet. Select some words, then press ⇧⌘H.")];
+    NSStackView *all = [NSStackView stackViewWithViews:rows];
+    all.orientation = NSUserInterfaceLayoutOrientationVertical;
+    all.alignment = NSLayoutAttributeLeading;
+    all.spacing = 16;
+    all.edgeInsets = NSEdgeInsetsMake(14, 16, 14, 16);
+    all.translatesAutoresizingMaskIntoConstraints = NO;
+    [all layoutSubtreeIfNeeded];
+    NSScrollView *s = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 372, MIN(420, all.fittingSize.height))];
+    s.drawsBackground = NO;
+    s.hasVerticalScroller = YES;
+    NSClipView *clip = [NSClipView new];
+    clip.drawsBackground = NO;
+    s.contentView = clip;
+    s.documentView = all;
+    [NSLayoutConstraint activateConstraints:@[ [all.topAnchor constraintEqualToAnchor:clip.topAnchor], [all.leadingAnchor constraintEqualToAnchor:clip.leadingAnchor], [all.widthAnchor constraintEqualToConstant:372] ]];
+    self.view = s;
+    self.preferredContentSize = s.frame.size;
+}
+- (void)viewDidAppear {
+    [super viewDidAppear];
+    NSScrollView *s = (NSScrollView *)self.view;
+    NSView *d = s.documentView;
+    if (!d.flipped) [d scrollPoint:NSMakePoint(0, NSMaxY(d.bounds))];
+}
+- (void)act:(NSButton *)b {
+    NSArray *g = groups(g_page.string);
+    [_pop close];
+    if (b.tag >= (NSInteger)g.count) return;
+    if ([b.title isEqual:@"Show"]) {
+        NSRange r = [g[(NSUInteger)b.tag] rangeValue];
+        [g_win makeFirstResponder:g_page];
+        g_page.selectedRange = NSMakeRange(r.location, 0);
+        [g_page scrollRangeToVisible:r];
+        [g_page showFindIndicatorForRange:r];
+    } else nb_post([NSString stringWithFormat:@"%@ %ld", [b.title isEqual:@"Copy quote"] ? @"take-copy" : @"take-send", (long)b.tag]);
+}
+@end
+int32_t nb_lights_show(void) {
+    Lights *l = [Lights new];
+    g_lights = [NSPopover new];
+    g_lights.behavior = NSPopoverBehaviorTransient;
+    g_lights.contentViewController = l;
+    l.pop = g_lights;
+    NSRect b = g_scroll.frame;
+    [g_lights showRelativeToRect:NSMakeRect(NSMaxX(b) - 215, NSMaxY(b) - 1, 1, 1) ofView:g_win.contentView preferredEdge:NSRectEdgeMinY];
+    return 0;
+}
+
+int32_t nb_away(void) { return !NSApp.active; }
+// Moves the floating box with the mouse button that is down now.
+int32_t nb_drag_box(void) {
+    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"Notebook box"] && NSEvent.pressedMouseButtons & 1) {
+        NSPoint at = NSEvent.mouseLocation;
+        NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:[w convertPointFromScreen:at] modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+        [w performWindowDragWithEvent:e];
+    }
+    return 0;
+}
+
 @interface NotebookPage : NSObject <NSTextViewDelegate, NSTextStorageDelegate, NSLayoutManagerDelegate>
 @end
 @implementation NotebookPage
@@ -324,6 +624,11 @@ static void ask_name(NSUInteger at) {
     nb_post(file ? [NSString stringWithFormat:@"hear %@ %@", link, file] : @"E The audio for this was deleted.");
     return YES;
 }
+- (void)textViewDidChangeSelection:(NSNotification *)n {
+    (void)n;
+    int now = nb_sel();
+    if (now != g_sel) { g_sel = now; nb_post([NSString stringWithFormat:@"sel %d", now]); }
+}
 - (void)textDidChange:(NSNotification *)n {
     (void)n;
     if (g_loading) return;
@@ -346,7 +651,7 @@ int32_t nb_attach(void) {
     g_scroll.hasVerticalScroller = YES;
     g_scroll.drawsBackground = NO;
     NSTextStorage *store = [NSTextStorage new];
-    NSLayoutManager *lm = [NSLayoutManager new];
+    NSLayoutManager *lm = [NotebookLayout new];
     NSTextContainer *box = [[NSTextContainer alloc] initWithSize:NSMakeSize(400, CGFLOAT_MAX)];
     box.widthTracksTextView = YES;
     [store addLayoutManager:lm];
@@ -376,10 +681,16 @@ int32_t nb_attach(void) {
     nb_layout(g_top);
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResizeNotification object:g_win queue:nil usingBlock:^(NSNotification *n) { (void)n; nb_layout(g_top); }];
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:g_win queue:nil usingBlock:^(NSNotification *n) { (void)n; nb_post(@"front"); }];
+    for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification ])
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; nb_post(@"moved"); }];
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         NSEventModifierFlags f = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
+        NSString *k = e.charactersIgnoringModifiers.lowercaseString;
+        if (f == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && ([k isEqual:@"h"] || [k isEqual:@"c"])) {
+            nb_post([k isEqual:@"h"] ? @"light" : @"take-copy -1");
+            return nil;
+        }
         if (f != NSEventModifierFlagCommand) return e;
-        NSString *k = e.charactersIgnoringModifiers;
         NSString *name = [k isEqual:@"l"] ? @"find" : [k isEqual:@"r"] ? @"rename" : [k isEqual:@"j"] ? @"next" : [k isEqual:@"k"] ? @"back" : e.keyCode == 51 ? @"trash" : nil;
         if (!name) return e;
         nb_post(name);
@@ -545,6 +856,14 @@ int64_t nb_word_text(uint64_t id, uint8_t *buf, size_t len) {
     if (r.location == NSNotFound) return -1;
     return give([[g_live.string substringWithRange:r] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet], buf, len);
 }
+// Highlights from one word to another in the live note.
+int32_t nb_word_light(uint64_t from, uint64_t to) {
+    NSRange a = word_range(from), z = word_range(to);
+    if (!g_live || a.location == NSNotFound || z.location == NSNotFound || NSMaxRange(z) < a.location) return -1;
+    light_up(g_live, NSUnionRange(a, z), false);
+    return 0;
+}
+
 // Starts a new paragraph just before a word.
 int32_t nb_turn(uint64_t id, const uint8_t *s, size_t n) {
     NSRange r = word_range(id);
@@ -574,6 +893,19 @@ int64_t nb_pref_get(uint8_t *buf, size_t len) {
 }
 int32_t nb_pref_set(const uint8_t *s, size_t n) {
     if (!NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) [NSUserDefaults.standardUserDefaults setObject:take(s, n) forKey:@"words"];
+    return 0;
+}
+
+// The Inspiration source a note's quotes last went to.
+int64_t nb_source_get(const uint8_t *note, size_t n, uint8_t *buf, size_t len) {
+    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return give(@"", buf, len);
+    return give([NSUserDefaults.standardUserDefaults dictionaryForKey:@"sources"][take(note, n)] ?: @"", buf, len);
+}
+int32_t nb_source_set(const uint8_t *note, size_t n, const uint8_t *s, size_t m) {
+    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0;
+    NSMutableDictionary *d = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"sources"] mutableCopy] ?: [NSMutableDictionary new];
+    d[take(note, n)] = take(s, m);
+    [NSUserDefaults.standardUserDefaults setObject:d forKey:@"sources"];
     return 0;
 }
 
@@ -636,6 +968,12 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
         id link = r.location == NSNotFound ? nil : [g_page.textStorage attribute:NSLinkAttributeName atIndex:r.location effectiveRange:NULL];
         if (link) [g_delegate textView:g_page clickedOnLink:link atIndex:r.location];
         else fprintf(stderr, "no link at %s\n", t.UTF8String);
+    } else if (what == 11) { // select from one bit of text to another
+        NSArray *p = [t componentsSeparatedByString:@">"];
+        NSRange a = [g_page.string rangeOfString:p[0]], z = [g_page.string rangeOfString:p[1]];
+        if (a.location != NSNotFound && z.location != NSNotFound) g_page.selectedRange = NSUnionRange(a, z);
+    } else if (what == 12) {
+        [g_lights close];
     } else if (what == 7) { // name a speaker everywhere, as `old>new`
         NSArray *p = [t componentsSeparatedByString:@">"];
         rename_all(p[0], p[1]);
