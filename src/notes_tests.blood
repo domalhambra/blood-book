@@ -1,5 +1,5 @@
 /// Tests for `src/notes.blood`. Uses `TempDir` only; never touches `~/Documents`.
-namespace notebook
+namespace bloodbook
 
 fn make_note(name: str, text: str, modified: i64) -> Note {
     Note { name: name.clone(), text: text.clone(), modified }

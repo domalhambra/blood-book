@@ -1,5 +1,5 @@
 /// Notes on disk: reading the folder, finding a note, naming and saving. No window code.
-namespace notebook
+namespace bloodbook
 
 /// One Markdown file. `name` is the file name without `.md`, which is also the title.
 pub struct Note { pub name: str, pub text: str, pub modified: i64 }

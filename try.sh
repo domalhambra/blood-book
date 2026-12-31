@@ -5,14 +5,15 @@
 #   ./try.sh desk             the menus, the bar of a recording, hovering
 #   ./try.sh dictate          hold-to-dictate states, undo, kept, esc, short press, Ask
 #   ./try.sh names|marks      the naming and highlight self-tests
-# It borrows the speech helpers from an app built before (NOTEBOOK_APP).
+# It borrows the speech helpers from an app built before (BLOODBOOK_APP).
 set -e
 cd "$(dirname "$0")"
-from=${NOTEBOOK_APP:-$HOME/Developer/voice-notebook/build/Notebook.app}
+from=${BLOODBOOK_APP:-build/BloodBook.app}
+[ -d "$from" ] || { echo "Run build.sh first, or point BLOODBOOK_APP at a built app."; exit 1; }
 app=build/try/Try.app; notes=$PWD/build/try/notes; log=build/try/log
 rm -rf build/try; mkdir -p $notes/audio
-"${BLOOD:-$HOME/.blood/bin/blood}" build notebook.main -o build/notebook
-cp -Rc $from $app; rm $app/Contents/MacOS/Notebook; cp build/notebook $app/Contents/MacOS/Notebook
+"${BLOOD:-$HOME/.blood/bin/blood}" build bloodbook.main -o build/bloodbook
+cp -Rc $from $app; rm $app/Contents/MacOS/BloodBook; cp build/bloodbook $app/Contents/MacOS/BloodBook
 codesign -f -s - $app 2>/dev/null
 python3 - $notes <<'P'
 import os, sys, time
@@ -39,7 +40,7 @@ if [ "$1" = "dictate" ]; then
     say -o "$wav" --data-format=LEI16@16000 "Can we see the barn before four? The north light goes flat after that, and I want to look at the big doors with the neg up."
   fi
 fi
-env NOTEBOOK_DIR=$notes ${wav:+NOTEBOOK_TEST_WAV=$wav} $app/Contents/MacOS/Notebook selftest $1 2> $log &
+env BLOODBOOK_DIR=$notes ${wav:+BLOODBOOK_TEST_WAV=$wav} $app/Contents/MacOS/BloodBook selftest $1 2> $log &
 p=$!; seen=0
 while kill -0 $p 2>/dev/null; do
   n=$(grep -c SHOT $log || true)

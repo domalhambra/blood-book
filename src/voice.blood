@@ -1,5 +1,5 @@
 /// Small rules for transcripts: time marks, paragraphs, and the audio a note points to.
-namespace notebook
+namespace bloodbook
 
 priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 

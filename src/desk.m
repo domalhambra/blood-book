@@ -17,8 +17,8 @@ static int64_t give(NSString *t, uint8_t *buf, size_t len) {
     return (int64_t)d.length;
 }
 
-static NSWindow *notebook_window(void) {
-    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"Notebook"]) return w;
+static NSWindow *main_window(void) {
+    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"BloodBook"]) return w;
     return nil;
 }
 
@@ -34,10 +34,10 @@ static NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *g_len_cache;
 - (void)post:(NSMenuItem *)item {
     if ([item.representedObject isKindOfClass:NSString.class]) nb_post(item.representedObject);
 }
-- (void)openNotebook:(id)sender {
+- (void)openWindow:(id)sender {
     (void)sender;
     [NSApp activate];
-    NSWindow *w = notebook_window();
+    NSWindow *w = main_window();
     if (!w) return;
     if (w.miniaturized) [w deminiaturize:nil];
     [w makeKeyAndOrderFront:nil];
@@ -159,7 +159,7 @@ NSMenu *nb_build_menu_record(uint32_t kind, const uint8_t *lists, size_t n) {
 }
 
 int32_t nb_menu_record(float x, float y, uint32_t kind, const uint8_t *lists, size_t n) {
-    NSWindow *w = notebook_window();
+    NSWindow *w = main_window();
     if (!w || !w.contentView) return -1;
     NSMenu *m = nb_build_menu_record(kind, lists, n);
     NSPoint pt = NSMakePoint(x, w.contentView.bounds.size.height - y);
@@ -169,7 +169,7 @@ int32_t nb_menu_record(float x, float y, uint32_t kind, const uint8_t *lists, si
 
 int32_t nb_menu_record_box(float x, float y, uint32_t kind, const uint8_t *lists, size_t n, uint32_t put_back) {
     NSWindow *w = nil;
-    for (NSWindow *cand in NSApp.windows) if ([cand.title isEqualToString:@"Notebook box"]) { w = cand; break; }
+    for (NSWindow *cand in NSApp.windows) if ([cand.title isEqualToString:@"BloodBook box"]) { w = cand; break; }
     if (!w || !w.contentView) return -1;
     NSMenu *m = nb_build_menu_record(kind, lists, n);
     if (put_back) {
@@ -192,7 +192,7 @@ NSMenu *nb_build_menu_more(uint32_t audio) {
 
 int32_t nb_menu_more(float x, float y, uint32_t audio) {
     NSMenu *m = nb_build_menu_more(audio);
-    NSWindow *w = notebook_window();
+    NSWindow *w = main_window();
     if (x == 0 && y == 0) {
         NSPoint sp = NSEvent.mouseLocation;
         if (w && w.contentView) {
@@ -220,8 +220,8 @@ static NSMenuItem *dictation_submenu_item(void) {
 }
 
 NSMenu *nb_build_menu_tray(uint32_t state) {
-    NSMenu *m = [[NSMenu alloc] initWithTitle:@"Notebook"];
-    NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"Open Notebook" action:@selector(openNotebook:) keyEquivalent:@""];
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@"BloodBook"];
+    NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"Open BloodBook" action:@selector(openWindow:) keyEquivalent:@""];
     open.target = target();
     if (state == 0) {
         int32_t k = nb_kind_get();
@@ -231,7 +231,7 @@ NSMenu *nb_build_menu_tray(uint32_t state) {
         [m addItem:[NSMenuItem separatorItem]];
         [m addItem:dictation_submenu_item()];
         [m addItem:[NSMenuItem separatorItem]];
-        [m addItem:menu_item(@"Quit Notebook", @"quit", nil, 0)];
+        [m addItem:menu_item(@"Quit BloodBook", @"quit", nil, 0)];
     } else {
         [m addItem:menu_item(@"Stop", @"tray-toggle", nil, 0)];
         [m addItem:menu_item(@"Highlight the last few seconds", @"tray-catch", nil, 0)];
@@ -241,14 +241,14 @@ NSMenu *nb_build_menu_tray(uint32_t state) {
         [m addItem:[NSMenuItem separatorItem]];
         [m addItem:dictation_submenu_item()];
         [m addItem:[NSMenuItem separatorItem]];
-        [m addItem:menu_item(@"Quit Notebook", @"quit", nil, 0)];
+        [m addItem:menu_item(@"Quit BloodBook", @"quit", nil, 0)];
     }
     return m;
 }
 
 static NSImage *tray_icon(BOOL recording) {
     if (!recording) {
-        NSImage *img = [NSImage imageWithSystemSymbolName:@"waveform" accessibilityDescription:@"Notebook"];
+        NSImage *img = [NSImage imageWithSystemSymbolName:@"waveform" accessibilityDescription:@"BloodBook"];
         img.template = YES;
         return img;
     }
@@ -264,15 +264,15 @@ static NSImage *tray_icon(BOOL recording) {
         return YES;
     }];
     img.template = NO;
-    img.accessibilityDescription = @"Notebook";
+    img.accessibilityDescription = @"BloodBook";
     return img;
 }
 
 int32_t nb_tray(uint32_t state) {
     if (!g_tray) {
         g_tray = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-        g_tray.button.toolTip = @"Notebook";
-        g_tray.button.accessibilityLabel = @"Notebook";
+        g_tray.button.toolTip = @"BloodBook";
+        g_tray.button.accessibilityLabel = @"BloodBook";
     }
     int32_t k = nb_kind_get();
     if (state != g_tray_state || (state == 0 && k != g_tray_kind)) {
@@ -428,14 +428,14 @@ int64_t nb_edited(int64_t at, uint8_t *buf, size_t len) {
 int32_t nb_reduce(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 int32_t nb_kind_get(void) {
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return g_test_kind;
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) return g_test_kind;
     NSInteger v = [NSUserDefaults.standardUserDefaults integerForKey:@"kind"];
     return (v == 1 || v == 2 || v == 3) ? (int32_t)v : 2;
 }
 
 int32_t nb_kind_set(uint32_t kind) {
     int32_t k = (kind == 1 || kind == 2 || kind == 3) ? (int32_t)kind : 2;
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) g_test_kind = k;
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) g_test_kind = k;
     else [NSUserDefaults.standardUserDefaults setInteger:k forKey:@"kind"];
     if (g_tray && g_tray_state == 0 && k != g_tray_kind) {
         g_tray_kind = k;

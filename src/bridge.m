@@ -15,9 +15,9 @@ static bool g_loading, g_dark, g_mouse_down, g_programmatic, g_scroll_sel_queued
 static float g_top;
 static CGFloat g_under = 88.0;
 static NSArray<NSString *> *g_words;
-static NSString *const kWord = @"notebook.word", *const kSoft = @"notebook.soft";
+static NSString *const kWord = @"bloodbook.word", *const kSoft = @"bloodbook.soft";
 // 1 hides glyphs; 2 collapses a newline in the hidden first audio link to zero height.
-static NSString *const kHide = @"notebook.hide";
+static NSString *const kHide = @"bloodbook.hide";
 static const CGFloat COL_LEFT = 136.0, COL_RIGHT = 28.0, MARGIN_GAP = 16.0, MARGIN_LEFT = 20.0;
 static const CGFloat HEAD_TOP = 20.0, HEAD_H = 52.0, HEAD_GAP = 16.0;
 // `==text==`, on one line.
@@ -361,7 +361,7 @@ static NSString *clean(NSString *t, NSRange sel) {
 @end
 
 // The note's heading inside the text view, scrolling with the text.
-@interface NotebookHead : NSView
+@interface PageHead : NSView
 @property HoverButton *titleBtn;
 @property NSTextField *metaLabel;
 @property HoverButton *lightsBtn;
@@ -369,7 +369,7 @@ static NSString *clean(NSString *t, NSRange sel) {
 @property NSTextField *lightsLabel;
 @property HoverButton *moreBtn;
 @end
-@implementation NotebookHead
+@implementation PageHead
 - (BOOL)isFlipped { return YES; }
 - (instancetype)initWithFrame:(NSRect)f {
     self = [super initWithFrame:f];
@@ -456,7 +456,7 @@ static NSString *clean(NSString *t, NSRange sel) {
 - (void)onLights:(id)s { (void)s; nb_post(@"lights"); }
 - (void)onMore:(id)s { (void)s; nb_post(@"more"); }
 @end
-static NotebookHead *g_head;
+static PageHead *g_head;
 
 @interface PassView : NSView
 @end
@@ -563,12 +563,12 @@ static void layout_page_insets(void) {
 
 // Copying gives other apps the clean text. Pasting back into a note keeps times and names.
 static NSPasteboardType const kRaw = @"local.voice-notebook.text";
-@interface NotebookText : NSTextView
+@interface PageText : NSTextView
 @property (nonatomic) NSTrackingArea *marginTrack;
 @property (nonatomic) NSInteger hovIdx;
 @property (nonatomic) int hovKind; // 0 none, 1 name, 2 time
 @end
-@implementation NotebookText
+@implementation PageText
 - (NSPoint)textContainerOrigin { return NSMakePoint(COL_LEFT, top_inset()); }
 - (void)setFrameSize:(NSSize)newSize {
     [super setFrameSize:newSize];
@@ -681,9 +681,9 @@ static NSPasteboardType const kRaw = @"local.voice-notebook.text";
 @end
 
 // Draws highlights with rounded corners and a subtle vertical breathing room.
-@interface NotebookLayout : NSLayoutManager
+@interface PageLayout : NSLayoutManager
 @end
-@implementation NotebookLayout
+@implementation PageLayout
 - (void)fillBackgroundRectArray:(const NSRect *)rects count:(NSUInteger)n forCharacterRange:(NSRange)r color:(NSColor *)c {
     (void)r;
     [c setFill];
@@ -960,7 +960,7 @@ int64_t nb_parts(int32_t which) {
 }
 int64_t nb_parts_get(uint8_t *buf, size_t len) { return give(g_parts ?: @"", buf, len); }
 int32_t nb_clip(const uint8_t *s, size_t n) {
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) { fprintf(stderr, "clipboard: %s\n", [take(s, n) stringByReplacingOccurrencesOfString:@"\n" withString:@"⏎"].UTF8String); return 0; } // a test must not touch the real one
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) { fprintf(stderr, "clipboard: %s\n", [take(s, n) stringByReplacingOccurrencesOfString:@"\n" withString:@"⏎"].UTF8String); return 0; } // a test must not touch the real one
     [NSPasteboard.generalPasteboard clearContents];
     return [NSPasteboard.generalPasteboard setString:take(s, n) forType:NSPasteboardTypeString] ? 0 : -1;
 }
@@ -1229,7 +1229,7 @@ int32_t nb_under(float points) {
 int32_t nb_away(void) { return !NSApp.active; }
 
 static NSWindow *box_window(void) {
-    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"Notebook box"]) return w;
+    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"BloodBook box"]) return w;
     return nil;
 }
 
@@ -1342,7 +1342,7 @@ float nb_screen_top(float x, float y) {
 }
 
 int32_t nb_box_pref_get(void) {
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0;
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) return 0;
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     int32_t bits = 0;
     if ([d boolForKey:@"capsuleOut"]) bits |= 1;
@@ -1352,17 +1352,17 @@ int32_t nb_box_pref_get(void) {
 }
 
 float nb_box_pref_x(void) {
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0.0f;
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) return 0.0f;
     return (float)[NSUserDefaults.standardUserDefaults doubleForKey:@"capsuleX"];
 }
 
 float nb_box_pref_y(void) {
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0.0f;
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) return 0.0f;
     return (float)[NSUserDefaults.standardUserDefaults doubleForKey:@"capsuleY"];
 }
 
 int32_t nb_box_pref_set(uint32_t out, uint32_t pinned, uint32_t has_pos, float x, float y) {
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0;
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) return 0;
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     [d setBool:(out != 0) forKey:@"capsuleOut"];
     [d setBool:(pinned != 0) forKey:@"capsuleWordsPinned"];
@@ -1381,9 +1381,9 @@ int32_t nb_cursor(uint32_t kind) {
     return 0;
 }
 
-@interface NotebookPage : NSObject <NSTextViewDelegate, NSTextStorageDelegate, NSLayoutManagerDelegate>
+@interface PageDelegate : NSObject <NSTextViewDelegate, NSTextStorageDelegate, NSLayoutManagerDelegate>
 @end
-@implementation NotebookPage
+@implementation PageDelegate
 - (NSUInteger)layoutManager:(NSLayoutManager *)lm shouldGenerateGlyphs:(const CGGlyph *)g properties:(const NSGlyphProperty *)p characterIndexes:(const NSUInteger *)c font:(NSFont *)f forGlyphRange:(NSRange)r {
     NSGlyphProperty *q = malloc(r.length * sizeof *q);
     bool any = false;
@@ -1477,24 +1477,24 @@ int32_t nb_cursor(uint32_t kind) {
     return NO;
 }
 @end
-static NotebookPage *g_delegate;
+static PageDelegate *g_delegate;
 
 int32_t nb_attach(void) {
     if (g_page) return 1;
-    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"Notebook"] && w.contentView) g_win = w;
+    for (NSWindow *w in NSApp.windows) if ([w.title isEqualToString:@"BloodBook"] && w.contentView) g_win = w;
     if (!g_win) return 0;
     g_scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     g_scroll.hasVerticalScroller = YES;
     g_scroll.drawsBackground = NO;
     g_scroll.contentView.postsBoundsChangedNotifications = YES;
     NSTextStorage *store = [NSTextStorage new];
-    NSLayoutManager *lm = [NotebookLayout new];
+    NSLayoutManager *lm = [PageLayout new];
     NSTextContainer *box = [[NSTextContainer alloc] initWithSize:NSMakeSize(400, CGFLOAT_MAX)];
     box.widthTracksTextView = NO;
     box.lineFragmentPadding = 0;
     [store addLayoutManager:lm];
     [lm addTextContainer:box];
-    g_page = [[NotebookText alloc] initWithFrame:NSMakeRect(0, 0, 400, 100) textContainer:box];
+    g_page = [[PageText alloc] initWithFrame:NSMakeRect(0, 0, 400, 100) textContainer:box];
     g_page.minSize = NSZeroSize;
     g_page.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
     g_page.verticallyResizable = YES;
@@ -1508,7 +1508,7 @@ int32_t nb_attach(void) {
     g_page.automaticDashSubstitutionEnabled = NO;
     g_page.automaticTextReplacementEnabled = NO;
     g_page.accessibilityLabel = @"Note";
-    g_delegate = [NotebookPage new];
+    g_delegate = [PageDelegate new];
     g_page.delegate = g_delegate;
     lm.delegate = g_delegate;
     g_page.linkTextAttributes = @{ NSCursorAttributeName: NSCursor.pointingHandCursor };
@@ -1520,7 +1520,7 @@ int32_t nb_attach(void) {
     [g_page addSubview:g_margin_hov];
     g_margin_view = [[MarginOverlay alloc] initWithFrame:g_page.bounds];
     [g_page addSubview:g_margin_view];
-    g_head = [[NotebookHead alloc] initWithFrame:NSZeroRect];
+    g_head = [[PageHead alloc] initWithFrame:NSZeroRect];
     g_head.hidden = YES;
     [g_page addSubview:g_head];
     g_scroll.documentView = g_page;
@@ -1785,21 +1785,21 @@ int32_t nb_live_style(void) {
 
 // Tests use their own folder and never touch the real setting.
 int64_t nb_pref_get(uint8_t *buf, size_t len) {
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return give(NSProcessInfo.processInfo.environment[@"NOTEBOOK_WORDS"] ?: @"", buf, len);
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) return give(NSProcessInfo.processInfo.environment[@"BLOODBOOK_WORDS"] ?: @"", buf, len);
     return give([NSUserDefaults.standardUserDefaults stringForKey:@"words"] ?: @"", buf, len);
 }
 int32_t nb_pref_set(const uint8_t *s, size_t n) {
-    if (!NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) [NSUserDefaults.standardUserDefaults setObject:take(s, n) forKey:@"words"];
+    if (!NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) [NSUserDefaults.standardUserDefaults setObject:take(s, n) forKey:@"words"];
     return 0;
 }
 
 // The Inspiration source a note's quotes last went to.
 int64_t nb_source_get(const uint8_t *note, size_t n, uint8_t *buf, size_t len) {
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return give(@"", buf, len);
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) return give(@"", buf, len);
     return give([NSUserDefaults.standardUserDefaults dictionaryForKey:@"sources"][take(note, n)] ?: @"", buf, len);
 }
 int32_t nb_source_set(const uint8_t *note, size_t n, const uint8_t *s, size_t m) {
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"]) return 0;
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"]) return 0;
     NSMutableDictionary *d = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"sources"] mutableCopy] ?: [NSMutableDictionary new];
     d[take(note, n)] = take(s, m);
     [NSUserDefaults.standardUserDefaults setObject:d forKey:@"sources"];
@@ -1836,7 +1836,7 @@ int32_t nb_theme(uint32_t dark) {
 }
 
 int64_t nb_folder(uint8_t *buf, size_t len) {
-    NSString *set = NSProcessInfo.processInfo.environment[@"NOTEBOOK_DIR"];
+    NSString *set = NSProcessInfo.processInfo.environment[@"BLOODBOOK_DIR"];
     return give(set ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Notebook"], buf, len);
 }
 
@@ -1895,9 +1895,9 @@ int32_t nb_probe(uint32_t what, const uint8_t *s, size_t n) {
         [NSApp postEvent:[NSEvent mouseEventWithType:ty location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:bw.windowNumber context:nil eventNumber:0 clickCount:1 pressure:(ty == NSEventTypeLeftMouseUp ? 0 : 1)] atStart:NO];
     } else if (what == 18) { // press a line of the ... menu or the menu bar's, by its title; with none, list them
         nb_probe_menu(t.UTF8String);
-    } else if (what == 19) { // set NOTEBOOK_TEST_TARGET for dictate self-test
-        if (t.length) setenv("NOTEBOOK_TEST_TARGET", t.UTF8String, 1);
-        else unsetenv("NOTEBOOK_TEST_TARGET");
+    } else if (what == 19) { // set BLOODBOOK_TEST_TARGET for dictate self-test
+        if (t.length) setenv("BLOODBOOK_TEST_TARGET", t.UTF8String, 1);
+        else unsetenv("BLOODBOOK_TEST_TARGET");
     } else if (what == 20) { // post a synthetic event name directly into the event queue
         nb_post(t);
     } else if (what == 17) { // the same on the main window

@@ -15,7 +15,7 @@ from mlx_whisper.tokenizer import get_tokenizer
 
 # Shows the model that sentences have capitals and full stops, which it otherwise forgets on short sound.
 STYLE = "Here is what was said, word for word."
-MODEL = os.environ.get("NOTEBOOK_MODEL", "mlx-community/whisper-large-v3-turbo")
+MODEL = os.environ.get("BLOODBOOK_MODEL", "mlx-community/whisper-large-v3-turbo")
 tokens = get_tokenizer(True, num_languages=100, language="en", task="transcribe")
 
 

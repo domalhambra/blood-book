@@ -1,6 +1,6 @@
 /// The capsule, the selection bar, and the floating box.
 /// The window capsule and the floating box share `draw_controls` for every capsule state.
-namespace notebook
+namespace bloodbook
 
 pub const BOX_H_CLOSED: f32 = 48.0
 pub const BOX_H_OPEN: f32 = 108.0
@@ -43,13 +43,13 @@ pub fn box_visible(out: bool, box_pref: bool, recording: bool, speaking: bool, a
     if out { true } else { box_pref && recording && !speaking && away }
 }
 
-/// Whether the bottom capsule is shown inside the Notebook window.
+/// Whether the bottom capsule is shown inside the BloodBook window.
 pub fn capsule_visible(out: bool) -> bool { !out }
 
 /// Room kept clear at the end of the page under the capsule (or normal margin when out).
 pub fn page_under(out: bool) -> f32 { if out { 20.0 } else { 88.0 } }
 
-/// Whether the floating box's center is over the lower landing zone of the Notebook window (AppKit bottom-up screen coords).
+/// Whether the floating box's center is over the lower landing zone of the BloodBook window (AppKit bottom-up screen coords).
 pub fn over_landing(box_cx: f32, box_cy: f32, win_x: f32, win_y: f32, win_w: f32, win_h: f32, win_vis: bool) -> bool {
     if !win_vis || win_w <= 0.0 || win_h <= 0.0 { return false }
     let zone_h = if win_h * 0.30 < 160.0 { win_h * 0.30 } else { 160.0 }
@@ -637,7 +637,7 @@ priv fn draw_dict_box(s: State, mut v: ui.View<Msg>) {
                 pad: ui.Insets { left: 18.0, right: 8.0, top: 8.0, bottom: 8.0 }
             })
             v.row("dict_card", ui.Box { h: .Fill, gap: 12.0, align: .Center, style: card }) { mut v =>
-                draw_wrapped_14("macOS hasn’t let Notebook type yet. Your words are in today’s note.", 324.0, l, mut v)
+                draw_wrapped_14("macOS hasn’t let BloodBook type yet. Your words are in today’s note.", 324.0, l, mut v)
                 pill_button(mut v, "allow", "Allow", "", false, .Fixed { pt: 72.0 }, 36.0, 18.0, l.ink, ink_hover, l.on_ink, l, false, .DictAllow)
             }
         }

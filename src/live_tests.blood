@@ -1,4 +1,4 @@
-namespace notebook
+namespace bloodbook
 
 /// Applies steps to a plain list of words, standing in for the page.
 priv fn apply(mut page: Vec<(u64, str)>, steps: Vec<Step>) fails { std.NotFound } {

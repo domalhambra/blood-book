@@ -1,4 +1,4 @@
-namespace notebook
+namespace bloodbook
 
 test "turns are read and joined" {
     let turns: Vec<Turn> = []

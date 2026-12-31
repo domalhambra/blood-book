@@ -9,9 +9,9 @@
 #import "source.h"
 
 static NSString *env(NSString *k) { return NSProcessInfo.processInfo.environment[k]; }
-// With NOTEBOOK_DIR set this is a self-test. It never takes a key, and never types into an app unless given one by
-// its process number in NOTEBOOK_TEST_PID.
-static bool testing(void) { return env(@"NOTEBOOK_DIR") && !env(@"NOTEBOOK_TEST_PID"); }
+// With BLOODBOOK_DIR set this is a self-test. It never takes a key, and never types into an app unless given one by
+// its process number in BLOODBOOK_TEST_PID.
+static bool testing(void) { return env(@"BLOODBOOK_DIR") && !env(@"BLOODBOOK_TEST_PID"); }
 
 // ---- The key
 
@@ -36,7 +36,7 @@ int32_t nb_key(uint32_t which) {
         InstallEventHandler(GetEventDispatcherTarget(), pressed, 2, t, NULL, NULL);
     }
     if (g_key) { UnregisterEventHotKey(g_key); g_key = NULL; }
-    if (!which || env(@"NOTEBOOK_DIR")) return 0;
+    if (!which || env(@"BLOODBOOK_DIR")) return 0;
     g_mods = which == 2 ? controlKey | optionKey : optionKey;
     return RegisterEventHotKey(kVK_Space, g_mods, (EventHotKeyID){ 'nbdk', HOLD }, GetEventDispatcherTarget(), 0, &g_key) ? -1 : 0;
 }
@@ -100,9 +100,9 @@ static void tell_terms(void) {
 }
 static void start_exact(void) {
     if (g_exact) return;
-    NSString *py = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NotebookPython"], *script = [NSBundle.mainBundle pathForResource:@"corrector" ofType:@"py"];
-    if (!py.length || !script || env(@"NOTEBOOK_NO_FIX")) return;
-    if (!g_fix_q) g_fix_q = dispatch_queue_create("notebook.dictate.fix", DISPATCH_QUEUE_SERIAL);
+    NSString *py = [NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodBookPython"], *script = [NSBundle.mainBundle pathForResource:@"corrector" ofType:@"py"];
+    if (!py.length || !script || env(@"BLOODBOOK_NO_FIX")) return;
+    if (!g_fix_q) g_fix_q = dispatch_queue_create("bloodbook.dictate.fix", DISPATCH_QUEUE_SERIAL);
     NSFileHandle *to = nil;
     __block NSTask *me = nil;
     // Each reading is marked with the run it belongs to: `C <run * 10^9 + from ms> text`.
@@ -153,7 +153,7 @@ static void start_test(NSString *wav, int mine) {
 int32_t nb_dict_start(void) {
     if (g_on) return -1;
     signal(SIGPIPE, SIG_IGN);
-    if (!g_q) g_q = dispatch_queue_create("notebook.dictate", DISPATCH_QUEUE_SERIAL);
+    if (!g_q) g_q = dispatch_queue_create("bloodbook.dictate", DISPATCH_QUEUE_SERIAL);
     NSString *exe = [NSBundle.mainBundle pathForResource:@"whisper_blood" ofType:nil];
     NSString *model = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Notebook/models/ggml-base.en.bin"];
     if (!exe || ![NSFileManager.defaultManager fileExistsAtPath:model]) return -2;
@@ -169,7 +169,7 @@ int32_t nb_dict_start(void) {
     g_exact_run++;
     start_exact();
     esc(true);
-    NSString *test = env(@"NOTEBOOK_TEST_WAV");
+    NSString *test = env(@"BLOODBOOK_TEST_WAV");
     if (test) start_test(test, mine); else start_mic(mine);
     return 0;
 }
@@ -216,7 +216,7 @@ static uint32_t g_keys, g_clicks;   // how many keys and clicks there had been b
 static CGKeyCode g_v = kVK_ANSI_V;
 
 static uint32_t count(CGEventType t) { return CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, t); }
-static pid_t front(void) { NSString *t = env(@"NOTEBOOK_TEST_PID"); return t ? t.intValue : NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier; }
+static pid_t front(void) { NSString *t = env(@"BLOODBOOK_TEST_PID"); return t ? t.intValue : NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier; }
 static bool own_page(void) {
     NSResponder *r = NSApp.keyWindow.firstResponder;
     return front() == getpid() && [r isKindOfClass:NSTextView.class] && ((NSTextView *)r).editable;
@@ -234,8 +234,8 @@ static id focused(void) {
     return e;
 }
 int32_t nb_target(uint8_t *name, size_t cap) {
-    if (testing()) { // NOTEBOOK_TEST_TARGET is the answer to give and an app's name, as in `1 Mail`
-        NSString *t = env(@"NOTEBOOK_TEST_TARGET") ?: @"1 Mail";
+    if (testing()) { // BLOODBOOK_TEST_TARGET is the answer to give and an app's name, as in `1 Mail`
+        NSString *t = env(@"BLOODBOOK_TEST_TARGET") ?: @"1 Mail";
         NSRange gap = [t rangeOfString:@" "];
         strlcpy((char *)name, [t substringFromIndex:gap.location + 1].UTF8String, cap);
         return t.intValue;
@@ -278,7 +278,7 @@ int32_t nb_target_joins(void) {
 
 static void chord(CGKeyCode k) {
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
-    NSString *test = env(@"NOTEBOOK_TEST_PID");
+    NSString *test = env(@"BLOODBOOK_TEST_PID");
     for (int down = 1; down >= 0; down--) {
         CGEventRef e = CGEventCreateKeyboardEvent(src, k, down);
         CGEventSetFlags(e, kCGEventFlagMaskCommand);
@@ -316,7 +316,7 @@ int32_t nb_type(const uint8_t *text, size_t n) {
     pid_t to = front();
     when_keys_are_up(75, ^{
         if (front() != to || !AXIsProcessTrusted()) { nb_post(@"dT 0"); return; }
-        NSPasteboard *p = env(@"NOTEBOOK_TEST_PID") ? [NSPasteboard pasteboardWithName:@"notebook.test"] : NSPasteboard.generalPasteboard;
+        NSPasteboard *p = env(@"BLOODBOOK_TEST_PID") ? [NSPasteboard pasteboardWithName:@"bloodbook.test"] : NSPasteboard.generalPasteboard;
         NSArray *was = copy_of(p);
         [p clearContents];
         NSPasteboardItem *i = [NSPasteboardItem new];
@@ -350,12 +350,12 @@ int32_t nb_allow_typing(void) { if (testing()) return 0; return AXIsProcessTrust
 
 static NSString *const PREF[] = { @"dictateKey", @"dictateTidy", @"dictateCopy" };
 int32_t nb_dict_pref(uint32_t what) {
-    if (what > 2 || env(@"NOTEBOOK_DIR")) return 1;
+    if (what > 2 || env(@"BLOODBOOK_DIR")) return 1;
     id v = [NSUserDefaults.standardUserDefaults objectForKey:PREF[what]];
     return v ? [v intValue] : 1;
 }
 int32_t nb_dict_pref_set(uint32_t what, uint32_t to) {
-    if (what > 2 || env(@"NOTEBOOK_DIR")) return 0;
+    if (what > 2 || env(@"BLOODBOOK_DIR")) return 0;
     [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)to forKey:PREF[what]];
     return 0;
 }

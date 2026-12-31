@@ -1,4 +1,4 @@
-namespace notebook
+namespace bloodbook
 
 test "dictate short press under 300 ms cancels" {
     let d = Dict {}

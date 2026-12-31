@@ -161,10 +161,10 @@ static bool start_engine(void) {
 
 int32_t nb_fix_start(void) {
     if (g_fixer) return 0;
-    NSString *py = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NotebookPython"];
+    NSString *py = [NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodBookPython"];
     NSString *script = [NSBundle.mainBundle pathForResource:@"corrector" ofType:@"py"];
-    if (!py.length || !script || NSProcessInfo.processInfo.environment[@"NOTEBOOK_NO_FIX"]) return -1;
-    if (!g_fix_q) g_fix_q = dispatch_queue_create("notebook.fix", DISPATCH_QUEUE_SERIAL);
+    if (!py.length || !script || NSProcessInfo.processInfo.environment[@"BLOODBOOK_NO_FIX"]) return -1;
+    if (!g_fix_q) g_fix_q = dispatch_queue_create("bloodbook.fix", DISPATCH_QUEUE_SERIAL);
     int mine = ++g_fix_run;
     NSFileHandle *to = nil;
     g_fixer = nb_run(py, @[ script ], &to, ^(NSString *s) { if (mine == g_fix_run) nb_post(s); }, ^{
@@ -218,7 +218,7 @@ static bool start_who(bool call) {
     NSString *exe = [NSBundle.mainBundle pathForResource:@"speakers" ofType:nil];
     NSString *model = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Notebook/models/Sortformer_v2.1.mlmodelc"];
     if (!exe || ![NSFileManager.defaultManager fileExistsAtPath:model]) return false;
-    if (!g_who_q) g_who_q = dispatch_queue_create("notebook.who", DISPATCH_QUEUE_SERIAL);
+    if (!g_who_q) g_who_q = dispatch_queue_create("bloodbook.who", DISPATCH_QUEUE_SERIAL);
     int mine = ++g_who_run;
     NSFileHandle *to = nil;
     g_who = nb_run(exe, @[ model, call ? @"call" : @"mono" ], &to, ^(NSString *s) { if (mine == g_who_run) nb_post(s); }, ^{ if (mine == g_who_run) { g_who = nil; nb_post(@"M"); } });
@@ -233,7 +233,7 @@ static OSStatus start_mac(void) {
     OSStatus e = AudioHardwareCreateProcessTap(d, &g_tap);
     if (e) return e;
     NSDictionary *agg = @{
-        @kAudioAggregateDeviceNameKey: @"Notebook",
+        @kAudioAggregateDeviceNameKey: @"BloodBook",
         @kAudioAggregateDeviceUIDKey: NSUUID.UUID.UUIDString,
         @kAudioAggregateDeviceIsPrivateKey: @YES,
         @kAudioAggregateDeviceTapAutoStartKey: @YES,
@@ -290,7 +290,7 @@ static void start_test(NSString *wav, Source *to) {
 int32_t nb_rec_start(uint32_t from, const uint8_t *path, size_t n) {
     if (g_on || g_engine) return -1;
     signal(SIGPIPE, SIG_IGN);
-    if (!g_q) g_q = dispatch_queue_create("notebook.sound", DISPATCH_QUEUE_SERIAL);
+    if (!g_q) g_q = dispatch_queue_create("bloodbook.sound", DISPATCH_QUEUE_SERIAL);
     nb_play_stop();
     if (!start_engine()) return -2;
     if (!open_file(str(path, n), from == 3 ? 2 : 1)) { [g_to_engine closeAndReturnError:nil]; return -3; }
@@ -300,10 +300,10 @@ int32_t nb_rec_start(uint32_t from, const uint8_t *path, size_t n) {
     g_to_who = nil; g_who = nil; g_who_run++;
     if (from & 2) start_who(from == 3);
     g_blocks = 0; g_seconds = 0; g_level = 0; g_heard = false; g_start = CACurrentMediaTime(); g_on = true;
-    NSString *test = NSProcessInfo.processInfo.environment[@"NOTEBOOK_TEST_WAV"];
+    NSString *test = NSProcessInfo.processInfo.environment[@"BLOODBOOK_TEST_WAV"];
     if (test) {
         start_test(test, g_mac ?: g_mic);
-        NSString *mic = NSProcessInfo.processInfo.environment[@"NOTEBOOK_TEST_MIC"];
+        NSString *mic = NSProcessInfo.processInfo.environment[@"BLOODBOOK_TEST_MIC"];
         if (mic && g_mac && g_mic) start_test(mic, g_mic);
     }
     else {
@@ -351,7 +351,7 @@ int32_t nb_play(const uint8_t *path, size_t n, float at) {
     }
     if (!g_player) return -1;
     g_player.currentTime = at > 0 ? at : 0; // the length of a stream file is only a guess, so do not trim to it
-    if (NSProcessInfo.processInfo.environment[@"NOTEBOOK_TEST_WAV"]) g_player.volume = 0;
+    if (NSProcessInfo.processInfo.environment[@"BLOODBOOK_TEST_WAV"]) g_player.volume = 0;
     return [g_player play] ? 0 : -1;
 }
 int32_t nb_play_pause(void) { if (!g_player) return -1; if (g_player.playing) [g_player pause]; else [g_player play]; return 0; }

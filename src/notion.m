@@ -8,8 +8,8 @@ static NSString *env(NSString *k) { return NSProcessInfo.processInfo.environment
 static void say(NSString *s) { dispatch_async(dispatch_get_main_queue(), ^{ nb_post(s); }); }
 
 // Tests talk to a server on this Mac with a made-up key, never to Notion.
-static bool testing(void) { return env(@"NOTEBOOK_DIR") != nil; }
-static NSString *base(void) { return testing() ? env(@"NOTEBOOK_NOTION_URL") : @"https://api.notion.com"; }
+static bool testing(void) { return env(@"BLOODBOOK_DIR") != nil; }
+static NSString *base(void) { return testing() ? env(@"BLOODBOOK_NOTION_URL") : @"https://api.notion.com"; }
 
 static NSString *key(void) {
     if (testing()) return @"test";

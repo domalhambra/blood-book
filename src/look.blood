@@ -1,6 +1,6 @@
 /// Colors, sizes, speeds and small drawing helpers for the window, capsule and floating box.
 /// Never uses `ui.Theme.dark()` or `ui.Theme.light()`; every color comes from the approved mockup.
-namespace notebook
+namespace bloodbook
 
 /// Layout sizes in logical points.
 pub const STRIP: f32 = 38.0

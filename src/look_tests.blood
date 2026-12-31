@@ -1,4 +1,4 @@
-namespace notebook
+namespace bloodbook
 
 test "count_label formats totals and search hits" {
     assert count_label(21, 21, false) == "21 notes"

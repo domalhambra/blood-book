@@ -1,4 +1,4 @@
-namespace notebook
+namespace bloodbook
 
 test "one speaker is named after the quote" {
     let p = read_parts("Chris\u{1f}12:40\u{1f}First thought.\u{1e}Chris\u{1f}13:10\u{1f}“Second” one.\u{1e}")

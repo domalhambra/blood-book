@@ -1,4 +1,4 @@
-namespace notebook
+namespace bloodbook
 
 test "clock shows hours only when needed" {
     assert clock(0) == "0:00" && clock(65) == "1:05" && clock(3725) == "1:02:05"

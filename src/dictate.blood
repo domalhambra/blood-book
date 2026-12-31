@@ -1,6 +1,6 @@
 /// Pure rules for dictating into any app: state machine, stretch splitting, tidying and note joining.
 /// No effects in this file; callers run the returned actions.
-namespace notebook
+namespace bloodbook
 
 pub const DICT_MIN_MS: u64 = 300u64
 pub const DICT_SOFT_STRETCH_MS: u64 = 22000u64

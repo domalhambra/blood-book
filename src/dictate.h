@@ -19,7 +19,7 @@ int32_t nb_dict_level(void);        // 0 to 100
 int32_t nb_dict_words(const uint8_t *terms, size_t n); // for the accurate model
 int32_t nb_dict_fix(uint64_t from_ms, uint64_t to_ms); // asks the accurate model to read this stretch
 
-// Where the cursor is: 2 Notebook's own page, 1 a place to type, 0 can't tell, -1 nowhere to type, -2 not allowed yet.
+// Where the cursor is: 2 BloodBook's own page, 1 a place to type, 0 can't tell, -1 nowhere to type, -2 not allowed yet.
 // Fills in the app's name, ended by a zero.
 int32_t nb_target(uint8_t *name, size_t cap);
 int32_t nb_target_joins(void);      // 1 when a space is needed before the words

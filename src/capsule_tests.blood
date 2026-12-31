@@ -1,4 +1,4 @@
-namespace notebook
+namespace bloodbook
 
 test "only the bar of a recording is left out of dragging" {
     let (a, b) = scrub_span(false, true)
@@ -20,14 +20,14 @@ test "box_visible, capsule_visible and page_under keep one control at a time" {
     assert !box_visible(false, false, true, false, true)
     assert !box_visible(false, true, true, true, true)
 
-    // Torn out: box is always shown (even idle or speaking or when Notebook is active), capsule hidden
+    // Torn out: box is always shown (even idle or speaking or when BloodBook is active), capsule hidden
     assert box_visible(true, false, false, false, false)
     assert box_visible(true, false, true, true, false)
     assert !capsule_visible(true)
     assert page_under(true) == 20.0
 }
 
-test "over_landing detects lower part of visible Notebook window only" {
+test "over_landing detects lower part of visible BloodBook window only" {
     // Window at (100, 100), 760 x 720
     assert over_landing(480.0, 140.0, 100.0, 100.0, 760.0, 720.0, true)
     assert over_landing(480.0, 80.0, 100.0, 100.0, 760.0, 720.0, true)

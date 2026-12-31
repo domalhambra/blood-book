@@ -1,4 +1,4 @@
-namespace notebook
+namespace bloodbook
 
 priv const SAMPLE: str = "Terms to listen for.\n\nneg fill, ND,\ntech scout\n- Dasein\n\nFixes, as heard -> wanted:\n\n- neck fill -> neg fill\n- endy -> ND\n- text scout -> tech scout\n- text scout day -> scout day\n"
 

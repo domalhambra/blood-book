@@ -1,6 +1,6 @@
 /// Merges each new reading of a spoken phrase into the document without touching words the
 /// person has edited. Pure: it returns the steps, and the window applies them.
-namespace notebook
+namespace bloodbook
 
 /// A word on the page. `heard` is what the model last said, which may differ from the page.
 pub struct Word { pub id: u64, pub heard: str }

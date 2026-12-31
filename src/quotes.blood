@@ -1,5 +1,5 @@
 /// Quotes as clean Markdown. Pure.
-namespace notebook
+namespace bloodbook
 
 /// One paragraph of a quote. The name and time are empty when the note has none.
 pub struct Part { pub name: str, pub time: str, pub text: str }

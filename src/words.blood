@@ -1,6 +1,6 @@
 /// Word lists. A list is an ordinary note called "Words for ...": terms separated by commas, and
 /// fixes written as `what it hears -> what you want`.
-namespace notebook
+namespace bloodbook
 
 pub const LIST: str = "Words for "
 

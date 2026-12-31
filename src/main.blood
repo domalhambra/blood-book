@@ -1,5 +1,5 @@
 /// The window: one box to find or start a note, the matching notes under it, and the page below.
-namespace notebook
+namespace bloodbook
 
 extern service Mac {
     fn wake_fd() -> i32 = "nb_wake_fd";
@@ -133,7 +133,7 @@ pub enum Msg { Wake, Tick, Save, Box(ui.FieldChange), Query(str), Record(Kind), 
 /// A corrected phrase waiting for its speaker.
 pub struct Owed { pub span: Spoken, pub words: Vec<Word> }
 
-/// The page, and the small box that floats over other apps while Notebook listens.
+/// The page, and the small box that floats over other apps while BloodBook listens.
 @derive(Copy, Eq) pub enum Win { Page, Box }
 
 pub struct State {
@@ -1148,7 +1148,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
             if s.recording && !s.look {
                 s.seconds = Mac.rec_seconds().to_u64()
                 s.level = Mac.rec_level()
-                if s.seconds > 5 && Mac.rec_heard() == 0 { s.note = "Only silence so far. Play something, or check Notebook in System Settings, Privacy & Security." }
+                if s.seconds > 5 && Mac.rec_heard() == 0 { s.note = "Only silence so far. Play something, or check BloodBook in System Settings, Privacy & Security." }
                 else if s.note.starts_with("Only silence") { s.note = "" }
             }
             if s.dict.stage is .Held { s.dict_level = Mac.dict_level() } else { s.dict_level = 0 }
@@ -1338,7 +1338,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.
 
 priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     let motion = if s.reduce { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
-    sh.window_with(.Page, "Notebook", ui.app.WindowSpec {
+    sh.window_with(.Page, "BloodBook", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.app.Size { w: 760.0, h: 720.0 }, min: .Some(ui.app.Size { w: 420.0, h: 420.0 }) }
         theme: if s.dark { .Dark } else { .Light }
         motion
@@ -1354,7 +1354,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     } else {
         .None
     }
-    sh.window_with(.Box, "Notebook box", ui.app.WindowSpec {
+    sh.window_with(.Box, "BloodBook box", ui.app.WindowSpec {
         kind: .FloatingPanel { size: ui.app.Size { w: bw, h: bh }, origin: box_orig, focus: ui.PanelFocus.NoKey, visible: vis }
         theme: .Dark
         motion
@@ -1527,12 +1527,12 @@ priv fn play_dictate(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.
     }
 }
 
-/// The self-test: types into the real window and prints what is on the page. Uses NOTEBOOK_DIR only.
+/// The self-test: types into the real window and prints what is on the page. Uses BLOODBOOK_DIR only.
 priv fn say(s: State, what: str) needs { Mac } {
     let _ = Mac.probe(3, "$what | query=${s.query} open=${s.open} hits=${s.hits.len()} | ${s.note}")
 }
 
-/// The voice self-test. NOTEBOOK_TEST_WAV stands in for the microphone and the Mac's sound.
+/// The voice self-test. BLOODBOOK_TEST_WAV stands in for the microphone and the Mac's sound.
 /// The speaker self-test: listens, then renames.
 priv fn play_who(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
     match s.ticks {

@@ -1,5 +1,5 @@
 /// Decides which words belong to which voice, from times alone. Pure.
-namespace notebook
+namespace bloodbook
 
 /// A stretch of sound and the voice in it: 0 to 3, 9 for the microphone, or -1 for nobody.
 @derive(Copy, Eq) pub struct Turn { pub from: u64, pub to: u64, pub who: i64 }
