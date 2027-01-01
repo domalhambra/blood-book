@@ -11,7 +11,7 @@ Notes are plain Markdown files in `~/Documents/Notebook`.
 
 It needs macOS 14.4 or later on Apple silicon, Blood 0.0.22, Swift 6.2, and:
 
-- A copy of [whisper.blood](https://github.com/Heman10x-NGU/whisper.blood) with a `listen` command, in `~/Developer/whisper.blood` or where `WHISPER_BLOOD` points. That command is an addition of ours and is not in the original.
+- The `listen` branch of [our fork of whisper.blood](https://github.com/domalhambra/whisper.blood/tree/listen), built, with its `base.en` model downloaded. Put it in `~/Developer/whisper.blood`, or point `WHISPER_BLOOD` at it. The `listen` command is our addition to [the original](https://github.com/Heman10x-NGU/whisper.blood).
 - Python with `mlx-whisper`, and `mlx-community/whisper-large-v3-turbo` already downloaded. Without it, the quick transcript is not corrected.
 - The Sortformer model that [FluidAudio](https://github.com/FluidInference/FluidAudio) downloads. Without it, speakers are not labeled.
 
